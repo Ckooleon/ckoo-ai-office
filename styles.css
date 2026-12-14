@@ -61,13 +61,31 @@ a { color: inherit; }
   backface-visibility: hidden;
 }
 .scene-image {
-  display: block; width: 100%; height: 100%; object-fit: cover;
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover;
   pointer-events: none; user-select: none; -webkit-user-drag: none;
-  opacity: 0; transition: opacity 900ms ease;
+  opacity: 0; z-index: 0;
 }
-body.is-ready .scene-image { opacity: 1; }
+#heroImage { opacity: 1; }
 
-.hotspots { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 2; }
+/* 2.5D actor layer: walking character frames rendered from the hero camera. */
+.actors { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.actor {
+  position: absolute;
+  left: calc(var(--u, .5) * 100%);
+  top: calc(var(--v, .5) * 100%);
+  width: 6.37%;
+  height: 15.1%;
+  transform: translate(-50%, -82.2%);
+  background-repeat: no-repeat;
+  background-size: 500% 100%;
+  background-position: 0% 0%;
+  opacity: 0;
+  filter: drop-shadow(0 6px 4px rgba(51, 24, 10, .30));
+  will-change: left, top, opacity, background-position;
+  pointer-events: none;
+}
+
+.hotspots { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 3; }
 .zone-polygon {
   pointer-events: all; cursor: pointer; outline: none;
   fill: rgba(255, 244, 230, 0); stroke: rgba(255, 246, 233, 0);
@@ -141,9 +159,14 @@ body.is-ready .scene-image { opacity: 1; }
 .pin.is-active::after { background: var(--ink); border-color: var(--ink); }
 .pin.is-active .pin-avatar { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28); }
 body.is-ready .pin { opacity: 1; }
-.has-card .pin { padding: 3px; box-shadow: 0 6px 18px rgba(72, 34, 14, .18), inset 0 1px 0 rgba(255, 255, 255, .5); }
-.has-card .pin-name { display: none; }
-.has-card .pin::after { bottom: -3.5px; width: 7px; height: 7px; }
+.has-card .pin,
+.is-compact-pins .pin { padding: 3px; box-shadow: 0 6px 18px rgba(72, 34, 14, .18), inset 0 1px 0 rgba(255, 255, 255, .5); }
+.has-card .pin-name,
+.is-compact-pins .pin-name { display: none; }
+.has-card .pin::after,
+.is-compact-pins .pin::after { bottom: -3.5px; width: 7px; height: 7px; }
+.is-compact-pins .pin:hover .pin-name,
+.is-compact-pins .pin:focus-visible .pin-name { display: inline; }
 .is-zoomed .hotspots { visibility: hidden; }
 .has-card .tagline { opacity: 0; transform: translateY(-4px); }
 body.is-ready .pin:nth-child(1) { animation-delay: 650ms; }
@@ -419,7 +442,10 @@ body.is-ready .pin { animation: pinFade 500ms ease both; }
 body.clean .loader { display: none; }
 body.clean .ui, body.clean .pin, body.clean .hotspots { opacity: 0 !important; pointer-events: none !important; visibility: hidden; }
 body.clean .scene { transition: none; }
-body.clean .scene-image { opacity: 1 !important; transition: none; }
+body.clean .actors { display: none !important; }
+body.clean .scene-image { transition: none !important; }
+body.clean #heroImage { opacity: 1 !important; }
+body.clean .scene-extra { opacity: 0 !important; }
 
 /* ------------------------------------------------------------------ responsive */
 @media (max-width: 1180px) {
@@ -491,4 +517,10 @@ body.clean .scene-image { opacity: 1 !important; transition: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
   .loader { transition: none; }
+}
+
+/* On small screens group activities are too tight for five floating pins; use
+   the zone cards / member pills to open people while the scene is in motion. */
+@media (max-width: 820px) {
+  body.is-compact-pins .pin { opacity: 0 !important; pointer-events: none !important; visibility: hidden !important; }
 }

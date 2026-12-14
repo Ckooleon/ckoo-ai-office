@@ -20,6 +20,15 @@
   const zoneTip = $('#zoneTip');
   const brand = $('#brandHome');
 
+  const V3 = C.v3 || null;
+  const baseClean = $('#baseClean');
+  const baseMeeting = $('#baseMeeting');
+  const baseCoffee = $('#baseCoffee');
+  const baseEls = V3 ? { work: hero, clean: baseClean, meeting: baseMeeting, coffee: baseCoffee } : null;
+  const actorsLayer = $('#actors');
+  const pinEls = new Map();
+  const actorEls = new Map();
+
   const memberById = new Map(C.members.map((m) => [m.id, m]));
   const zoneById = new Map(C.zones.map((z) => [z.id, z]));
 
@@ -30,7 +39,13 @@
   let currentScale = 1;
   let lastTrigger = null;
   let inputMode = 'pointer';
-  const isClean = new URLSearchParams(location.search).get('clean') === '1';
+  const queryParams = new URLSearchParams(location.search);
+  const isClean = queryParams.get('clean') === '1';
+  const reduceMotion = window.matchMedia
+    ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    : false;
+  const forceMotion = queryParams.get('motion') === '1';
+  const animationAllowed = !!V3 && !isClean && (!reduceMotion || forceMotion);
   if (isClean) body.classList.add('clean');
   window.addEventListener('pointerdown', () => { inputMode = 'pointer'; }, true);
   window.addEventListener('keydown', () => { inputMode = 'keyboard'; }, true);
@@ -52,8 +67,27 @@
       event.stopPropagation();
       selectMember(m.id);
     });
+    pinEls.set(m.id, b);
     pinLayer.appendChild(b);
   });
+
+  /* ------------------------------------------------------------ build 2.5D actors */
+  if (V3 && actorsLayer) {
+    const frameW = V3.actor.frameHeight * (384 / 512) * (9 / 16) * 100;
+    const frameH = V3.actor.frameHeight * 100;
+    C.members.forEach((m) => {
+      const el = document.createElement('div');
+      el.className = 'actor';
+      el.dataset.member = m.id;
+      el.style.width = `${frameW}%`;
+      el.style.height = `${frameH}%`;
+      el.style.transform = `translate(-${V3.actor.anchorU * 100}%, -${V3.actor.anchorV * 100}%)`;
+      el.style.backgroundPosition = '0% 0%';
+      el.setAttribute('aria-hidden', 'true');
+      actorsLayer.appendChild(el);
+      actorEls.set(m.id, el);
+    });
+  }
 
   /* ------------------------------------------------------------ build hotspots */
   const NS = 'http://www.w3.org/2000/svg';
@@ -104,6 +138,268 @@
     dockInner.appendChild(b);
   });
   dock.appendChild(dockInner);
+
+  /* ------------------------------------------------------------ living timeline */
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smooth = (v) => {
+    const x = clamp01(v);
+    return x * x * (3 - 2 * x);
+  };
+
+  const anim = {
+    enabled: false,
+    paused: false,
+    prepared: false,
+    t: 0,
+    last: null,
+    total: 0,
+    segments: [],
+  };
+  const pathMetrics = { toMeeting: {}, toCoffee: {} };
+
+  function makePathData(path) {
+    const pts = path.map(([u, v]) => ({ u, v }));
+    const cum = [0];
+    for (let i = 1; i < pts.length; i += 1) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i].u - pts[i - 1].u, pts[i].v - pts[i - 1].v));
+    }
+    return { pts, cum, total: cum[cum.length - 1] || 0 };
+  }
+
+  function samplePath(data, progress) {
+    if (!data || !data.pts || !data.pts.length) return { u: 0.5, v: 0.5, du: 0, dv: 0 };
+    const target = clamp01(progress) * data.total;
+    let i = 0;
+    while (i < data.pts.length - 2 && data.cum[i + 1] < target) i += 1;
+    const span = data.cum[i + 1] - data.cum[i];
+    const ratio = span > 0 ? clamp01((target - data.cum[i]) / span) : 0;
+    const a = data.pts[i];
+    const b = data.pts[i + 1] || a;
+    return {
+      u: a.u + (b.u - a.u) * ratio,
+      v: a.v + (b.v - a.v) * ratio,
+      du: b.u - a.u,
+      dv: b.v - a.v,
+    };
+  }
+
+  function yawIndexOf(du, dv) {
+    if (Math.hypot(du, dv) < 1e-6) return 5;
+    const phi = Math.atan2(dv, du) * 180 / Math.PI;
+    const deg = ((-45 - phi) % 360 + 360) % 360;
+    return Math.round(deg / 45) % 8;
+  }
+
+  function actorSheetUrl(id, yaw) {
+    return `${V3.actor.dir}${V3.actor.prefix}${id}_d${String(yaw).padStart(3, '0')}.webp`;
+  }
+
+  function setBaseOpacities(ops) {
+    if (!baseEls) return;
+    Object.keys(baseEls).forEach((key) => {
+      const el = baseEls[key];
+      if (el) el.style.opacity = String(ops[key] == null ? 0 : ops[key]);
+    });
+  }
+
+  function setPinPositions(positions) {
+    C.members.forEach((m) => {
+      const p = positions && positions[m.id];
+      const el = pinEls.get(m.id);
+      if (!p || !el) return;
+      el.style.setProperty('--u', String(p[0]));
+      el.style.setProperty('--v', String(p[1]));
+    });
+  }
+
+  function setCompactPins(compact) {
+    body.classList.toggle('is-compact-pins', !!compact);
+  }
+
+  function hideActors() {
+    actorEls.forEach((el) => { el.style.opacity = '0'; });
+  }
+
+  function memberFocusTarget(m) {
+    const el = pinEls.get(m.id);
+    const u = el ? parseFloat(el.style.getPropertyValue('--u')) : NaN;
+    const v = el ? parseFloat(el.style.getPropertyValue('--v')) : NaN;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return m.view;
+    return { u, v: v + 0.045, z: m.view.z };
+  }
+
+  if (V3) {
+    let elapsed = 0;
+    V3.schedule.forEach((seg) => {
+      anim.segments.push({ ...seg, start: elapsed, end: elapsed + seg.duration });
+      elapsed += seg.duration;
+    });
+    anim.total = elapsed;
+    Object.keys(pathMetrics).forEach((pathName) => {
+      const paths = (V3.paths && V3.paths[pathName]) || {};
+      Object.keys(paths).forEach((id) => {
+        pathMetrics[pathName][id] = makePathData(paths[id]);
+      });
+    });
+  }
+
+  function applyTimeline(t) {
+    if (!V3 || !anim.segments.length) return;
+    let seg = anim.segments[anim.segments.length - 1];
+    for (let i = 0; i < anim.segments.length; i += 1) {
+      const candidate = anim.segments[i];
+      if (t >= candidate.start && t < candidate.end) {
+        seg = candidate;
+        break;
+      }
+    }
+    const local = t - seg.start;
+
+    if (seg.kind === 'hold') {
+      const ops = { work: 0, clean: 0, meeting: 0, coffee: 0 };
+      ops[seg.state] = 1;
+      setBaseOpacities(ops);
+      setCompactPins(seg.state !== 'work');
+      setPinPositions(V3.pins[seg.state]);
+      hideActors();
+      return;
+    }
+
+    if (seg.kind === 'walk') {
+      const fade = seg.fade;
+      const duration = seg.duration;
+      let fromOpacity = 0;
+      let cleanOpacity = 0;
+      let toOpacity = 0;
+      if (local < fade) {
+        const e = smooth(local / fade);
+        fromOpacity = 1 - e;
+        cleanOpacity = e;
+      } else if (local > duration - fade) {
+        const e = smooth((local - (duration - fade)) / fade);
+        cleanOpacity = 1 - e;
+        toOpacity = e;
+      } else {
+        cleanOpacity = 1;
+      }
+      const ops = { work: 0, clean: cleanOpacity, meeting: 0, coffee: 0 };
+      ops[seg.from] = fromOpacity;
+      ops[seg.to] = toOpacity;
+      setBaseOpacities(ops);
+
+      const actorAlpha = Math.min(
+        smooth(local / fade),
+        1 - smooth((local - (duration - fade)) / fade)
+      );
+      const walkDuration = Math.max(1, duration - 2 * fade);
+      const progress = clamp01((local - fade) / walkDuration);
+      const walking = local > fade && local < duration - fade;
+      const frame = walking
+        ? 1 + (Math.floor(((local - fade) / 1000) * 8) % V3.actor.walkFrames)
+        : 0;
+      const pinPositions = {};
+
+      C.members.forEach((m) => {
+        const actor = actorEls.get(m.id);
+        const data = pathMetrics[seg.path] && pathMetrics[seg.path][m.id];
+        if (!actor || !data) return;
+        const sample = samplePath(data, progress);
+        actor.style.setProperty('--u', String(sample.u));
+        actor.style.setProperty('--v', String(sample.v));
+        actor.style.opacity = String(Math.max(0, Math.min(1, actorAlpha)));
+        const yaw = V3.actor.yaws[yawIndexOf(sample.du, sample.dv)];
+        if (actor.dataset.yaw !== String(yaw)) {
+          actor.style.backgroundImage = `url("${actorSheetUrl(m.id, yaw)}")`;
+          actor.dataset.yaw = String(yaw);
+        }
+        actor.style.backgroundPosition = `${frame * 25}% 0%`;
+        pinPositions[m.id] = [sample.u, sample.v - V3.actor.headOffset];
+      });
+
+      setPinPositions(pinPositions);
+      setCompactPins(true);
+      return;
+    }
+
+    if (seg.kind === 'fade') {
+      const e = smooth(local / seg.duration);
+      const ops = { work: 0, clean: 0, meeting: 0, coffee: 0 };
+      ops[seg.from] = 1 - e;
+      ops[seg.to] = e;
+      setBaseOpacities(ops);
+      hideActors();
+      setCompactPins(true);
+      const fromPins = V3.pins[seg.from];
+      const toPins = V3.pins[seg.to];
+      const pinPositions = {};
+      C.members.forEach((m) => {
+        const a = fromPins[m.id];
+        const b = toPins[m.id];
+        if (!a || !b) return;
+        pinPositions[m.id] = [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e];
+      });
+      setPinPositions(pinPositions);
+    }
+  }
+
+  function preloadUrl(url) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve();
+      img.onerror = () => resolve();
+      img.src = url;
+    });
+  }
+
+  function prepareAnimation() {
+    if (!animationAllowed || anim.prepared) return;
+    anim.prepared = true;
+    const basePromises = ['heroImage', 'baseClean', 'baseMeeting', 'baseCoffee'].map((id) => {
+      const el = document.getElementById(id);
+      return el && el.decode ? el.decode().catch(() => {}) : Promise.resolve();
+    });
+    const sheetPromises = [];
+    C.members.forEach((m) => {
+      V3.actor.yaws.forEach((yaw) => {
+        sheetPromises.push(preloadUrl(actorSheetUrl(m.id, yaw)));
+      });
+    });
+    Promise.all([...basePromises, ...sheetPromises]).then(() => {
+      if (!animationAllowed || anim.enabled) return;
+      anim.enabled = true;
+      anim.t = 0;
+      anim.last = null;
+      applyTimeline(0);
+    });
+  }
+
+  function tick(now) {
+    requestAnimationFrame(tick);
+    if (!anim.enabled) return;
+    if (anim.last == null) anim.last = now;
+    const dt = Math.min(now - anim.last, 100);
+    anim.last = now;
+    if (anim.paused) return;
+    anim.t = (anim.t + dt) % anim.total;
+    applyTimeline(anim.t);
+  }
+
+  if (V3) setBaseOpacities({ work: 1 });
+  requestAnimationFrame(tick);
+  window.__ckooV3 = {
+    seek(ms) {
+      if (!anim.enabled) return false;
+      anim.t = ((Number(ms) % anim.total) + anim.total) % anim.total;
+      anim.last = null;
+      applyTimeline(anim.t);
+      return true;
+    },
+    time() { return anim.t; },
+    total() { return anim.total; },
+    pause() { anim.paused = true; },
+    play() { anim.paused = false; },
+    enabled() { return anim.enabled; },
+  };
 
   /* ------------------------------------------------------------ card rendering */
   const memberPill = (m) => (
@@ -178,6 +474,7 @@
     const active = document.activeElement;
     if (active && !panel.contains(active) && active !== document.body) lastTrigger = active;
     state.cardOpen = true;
+    anim.paused = true;
     panel.scrollTop = 0;
     panel.classList.add('is-open');
     body.classList.add('has-card');
@@ -193,6 +490,7 @@
 
   function closePanelCard() {
     state.cardOpen = false;
+    anim.paused = false;
     panel.classList.remove('is-open');
     body.classList.remove('has-card');
     body.classList.remove('is-zoomed');
@@ -269,7 +567,7 @@
       return;
     }
     if (state.type === 'member') {
-      applyFocus(memberById.get(state.id).view, animate);
+      applyFocus(memberFocusTarget(memberById.get(state.id)), animate);
     } else if (state.type === 'zone') {
       applyFocus(zoneById.get(state.id).view, animate);
     }
@@ -284,7 +582,7 @@
     renderMemberCard(m);
     openPanelCard();
     updateActiveUI();
-    applyFocus(m.view, true);
+    applyFocus(memberFocusTarget(m), true);
   }
 
   function selectZone(id) {
@@ -404,6 +702,7 @@
   /* ------------------------------------------------------------ boot */
   measure();
   applyOverview(false);
+  prepareAnimation();
   window.addEventListener('load', () => {
     // The image may already be decoded when this runs; decode() gives a
     // reliable signal in Safari as well as Chrome.
