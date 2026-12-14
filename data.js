@@ -1,4 +1,4 @@
-/* CKOO AI OFFICE · Phase 01 — visual edition
+/* CKOO AI OFFICE · Phase 01 — interactive edition (v4)
    Member and space copy follows scripts/Agents.gd in the Phase 01 Godot project.
    Pin and focus coordinates are normalised screen coordinates (u, v) from the
    Blender hero camera. */
@@ -53,10 +53,10 @@ window.CKOO = {
       id: 'overview', index: '00', nav: '全景', name: '全景',
       kicker: 'THE WHOLE ROOM',
       title: '先看见空间，再看见人。',
-      hint: '5 位成员 · 6 个功能区 · 6+1 工位',
+      hint: '可指挥 · 5 位成员 · 6 个功能区',
       accent: '#B45F3C',
-      body: '第一阶段的办公室已经就位：一间暖色微缩办公室，六个功能区、六个开放工位加一个独立工位，五位成员。真实任务从接单到回传的闭环，留到第二阶段接入。',
-      note: '动态版 · 他们会走动、开会、去茶水区；点击人物或区域可随时暂停，走近看清。视觉由 Blender / Cycles 离线渲染。',
+      body: '第一阶段的办公室已经就位：一间暖色微缩办公室，六个功能区、六个开放工位加一个独立工位，五位成员。你可以点开成员卡，让他们去开会、去茶歇、回工位或自由走位——人物会避让、经过自动玻璃门，并在椅子上坐下或起身。真实任务从接单到回传的闭环，留到第二阶段接入。',
+      note: '可指挥版 · 点击人物打开卡片后选择动作；「自由走位」会收起卡片，等你点地面。视觉与灯光仍由 Blender / Cycles 离线渲染。',
       facts: [
         { value: '5', label: '位成员' },
         { value: '6', label: '个功能区' },
@@ -85,8 +85,8 @@ window.CKOO = {
     {
       id: 'meeting', index: '03', nav: '会议室', name: '会议室',
       kicker: 'GLASS MEETING ROOM', title: '会议室',
-      accent: '#3F5D4A', hint: '6 座会议桌 · 显示屏 · 三面玻璃',
-      body: '三面玻璃的会议空间，一张六座木桌、独立显示屏和充足的自然光；会议、讨论与临时评审都在这里发生。',
+      accent: '#3F5D4A', hint: '5 座会议桌 · 显示屏 · 自动玻璃门',
+      body: '三面玻璃的会议空间，一张五座木桌、独立显示屏和自动玻璃门；会议、讨论与临时评审都在这里发生。中央入口的玻璃门会在有人靠近时自动滑开。',
       members: [],
       poly: [[0.4586, 0.4398], [0.5769, 0.5684], [0.6692, 0.4605], [0.5512, 0.3429]],
       view: { u: 0.5600, v: 0.4400, z: 1.95 }

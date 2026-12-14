@@ -442,7 +442,6 @@ body.is-ready .pin { animation: pinFade 500ms ease both; }
 body.clean .loader { display: none; }
 body.clean .ui, body.clean .pin, body.clean .hotspots { opacity: 0 !important; pointer-events: none !important; visibility: hidden; }
 body.clean .scene { transition: none; }
-body.clean .actors { display: none !important; }
 body.clean .scene-image { transition: none !important; }
 body.clean #heroImage { opacity: 1 !important; }
 body.clean .scene-extra { opacity: 0 !important; }
@@ -523,4 +522,63 @@ body.clean .scene-extra { opacity: 0 !important; }
    the zone cards / member pills to open people while the scene is in motion. */
 @media (max-width: 820px) {
   body.is-compact-pins .pin { opacity: 0 !important; pointer-events: none !important; visibility: hidden !important; }
+}
+
+
+/* ================================================================== v4 interactive layer */
+#scene .scene-image { z-index: 0; }
+.scene-plate {
+  position: absolute; inset: 0; display: block; width: 100%; height: 100%;
+  object-fit: cover; pointer-events: none; user-select: none; -webkit-user-drag: none;
+  z-index: 0; opacity: 1;
+}
+.scene-fallback { display: none; }
+.actors { z-index: auto; }
+.actor-sit { background-size: 100% 100%; }
+.scene-layer {
+  position: absolute; pointer-events: none; background-repeat: no-repeat;
+  background-position: 0 0; z-index: 20;
+}
+.scene-layer.occ { background-size: 100% 100%; }
+.scene-layer.door { background-size: 500% 100%; }
+.hotspots { z-index: 9000; }
+.pins { z-index: 10000; }
+body.is-targeting .hotspots { pointer-events: none !important; visibility: hidden !important; }
+body.is-targeting .scene-viewport { cursor: crosshair; }
+body.is-targeting .zone-tip { display: none !important; }
+body.is-ready .hint.is-shown { opacity: 1 !important; transform: translateX(-50%); animation: none !important; transition: opacity 220ms ease, transform 220ms ease; }
+
+/* ------------------------------------------------------------------ director controls */
+.command-block {
+  margin: 15px 0 2px; padding-top: 15px; border-top: 1px solid rgba(53, 31, 18, .13);
+}
+.command-status {
+  display: flex; align-items: center; gap: 8px; margin: 0 0 11px;
+  font-family: var(--body); font-size: 10px; font-weight: 600; letter-spacing: .05em;
+  color: rgba(43, 26, 18, .58);
+}
+.command-status::before {
+  content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent, var(--terracotta)); box-shadow: 0 0 0 3px rgba(200, 123, 76, .13);
+}
+.command-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.command-btn {
+  border: 1px solid rgba(53, 31, 18, .15); border-radius: 999px;
+  padding: 8px 10px; background: rgba(255, 250, 242, .58); color: rgba(43, 26, 18, .84);
+  font-family: var(--body); font-size: 10.5px; font-weight: 700; letter-spacing: .02em;
+  cursor: pointer; transition: background 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease;
+}
+.command-btn:hover { background: #fff8ee; border-color: rgba(53, 31, 18, .27); }
+.command-btn:active { transform: translateY(1px); }
+.command-btn:focus-visible { outline: 2px solid var(--terracotta); outline-offset: 2px; }
+.command-btn.is-wide { grid-column: 1 / -1; }
+.command-btn.is-quiet { color: rgba(43, 26, 18, .52); }
+.command-btn[disabled] { opacity: .36; cursor: not-allowed; transform: none; }
+.command-btn[disabled]:hover { background: rgba(255, 250, 242, .58); border-color: rgba(53, 31, 18, .15); }
+
+/* ------------------------------------------------------------------ fallback when JS is off */
+@media (max-width: 820px) {
+  /* keep people selectable while they are in a group activity; the v3 hide rule
+     is intentionally overridden in the interactive build. */
+  body.is-compact-pins .pin { opacity: 1 !important; pointer-events: auto !important; visibility: visible !important; }
 }

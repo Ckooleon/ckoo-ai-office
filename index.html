@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#e5ad94">
-  <title>CKOO AI OFFICE · 一间有光、有温度、会工作的办公室</title>
-  <meta name="description" content="CKOO AI OFFICE 第一阶段动态视觉场景：暖色微缩办公室里，5 位成员会离开工位走动、到会议室开会、到茶水区休息；点击人物与区域可随时暂停并查看。">
+  <title>CKOO AI OFFICE · 可指挥的微缩办公室</title>
+  <meta name="description" content="CKOO AI OFFICE 第一阶段可指挥版：点击成员发指令，五位成员会寻路避让、通过可开合的玻璃门、在工位与会议椅上坐下/起身、去茶水区休息；保留 Blender / Cycles 光影质感。">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="assets/hero.webp" imagesrcset="assets/hero-1600.webp 1600w, assets/hero.webp 3200w" imagesizes="100vw" fetchpriority="high">
+  <link rel="preload" as="image" href="assets/v4/v4-base.webp" imagesrcset="assets/v4/v4-base-1600.webp 1600w, assets/v4/v4-base.webp 3200w" imagesizes="100vw" fetchpriority="high">
   <link rel="stylesheet" href="assets/fonts/fonts.css">
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
   <noscript><style>
     #loader { display: none; }
     .ui { display: none !important; }
-    .scene-image { opacity: 0 !important; }
-    #heroImage { opacity: 1 !important; }
+    #v4Base { display: none !important; }
+    .scene-fallback { display: block !important; }
     .actors { display: none !important; }
   </style></noscript>
 </head>
@@ -22,30 +22,24 @@
   <div class="loader" id="loader">
     <div class="loader-lockup">
       <span class="loader-mark">CKOO</span>
-      <span class="loader-sub">AI OFFICE · VISUAL STUDY</span>
+      <span class="loader-sub">AI OFFICE · DIRECTABLE STUDY</span>
       <span class="loader-rule"></span>
-      <span class="loader-caption">正在布置光线</span>
+      <span class="loader-caption">正在布置光线，让他们醒来</span>
     </div>
   </div>
 
   <div class="ambient" aria-hidden="true"></div>
 
   <main class="experience" id="experience">
-    <h1 class="sr-only">CKOO AI OFFICE 第一阶段：一间有光、有温度、会工作的微缩办公室</h1>
+    <h1 class="sr-only">CKOO AI OFFICE 第一阶段：一间有光、有温度、可指挥的微缩办公室</h1>
 
     <div class="scene-viewport" id="sceneViewport">
       <div class="scene" id="scene">
-        <img class="scene-image" id="heroImage" alt="暖色微缩办公室俯视图：白色展墙与砖墙大窗之间，分布着 GPT 独立办公室、公共工作区、会议室、客厅、茶水区和情报区。"
-             src="assets/hero.webp" srcset="assets/hero-1600.webp 1600w, assets/hero.webp 3200w" sizes="100vw"
+        <img class="scene-plate" id="v4Base" alt="暖色微缩办公室的可指挥空场景：门厅、会议桌、茶水和工位区域清晰可见。"
+             src="assets/v4/v4-base.webp" srcset="assets/v4/v4-base-1600.webp 1600w, assets/v4/v4-base.webp 3200w" sizes="100vw"
              width="3200" height="1800" draggable="false" decoding="async" fetchpriority="high">
-        <img class="scene-image scene-extra" id="baseClean" alt="同一间办公室的空场景，没有人物。"
-             src="assets/v3-clean.webp" srcset="assets/v3-clean-1600.webp 1600w, assets/v3-clean.webp 3200w" sizes="100vw"
-             width="3200" height="1800" draggable="false" decoding="async" aria-hidden="true">
-        <img class="scene-image scene-extra" id="baseMeeting" alt="五位成员围坐在会议桌旁开会的场景。"
-             src="assets/v3-meeting.webp" srcset="assets/v3-meeting-1600.webp 1600w, assets/v3-meeting.webp 3200w" sizes="100vw"
-             width="3200" height="1800" draggable="false" decoding="async" aria-hidden="true">
-        <img class="scene-image scene-extra" id="baseCoffee" alt="五位成员在茶水区咖啡台旁休息的场景。"
-             src="assets/v3-coffee.webp" srcset="assets/v3-coffee-1600.webp 1600w, assets/v3-coffee.webp 3200w" sizes="100vw"
+        <img class="scene-plate scene-fallback" id="fallbackHero" alt="五位成员坐在办公室各自工位上的 v4 全景，会议室中央有一扇玻璃滑动门。"
+             src="assets/v4/v4-fallback.webp" srcset="assets/v4/v4-fallback-1600.webp 1600w, assets/v4/v4-fallback.webp 3200w" sizes="100vw"
              width="3200" height="1800" draggable="false" decoding="async" aria-hidden="true">
         <div class="actors" id="actors" aria-hidden="true"></div>
         <svg class="hotspots" id="hotspots" viewBox="0 0 16 9" preserveAspectRatio="none" aria-hidden="true"></svg>
@@ -66,13 +60,13 @@
           <p class="tagline">一间有光、有温度、会工作的办公室。</p>
         </div>
         <div class="meta">
-          <span class="meta-kicker">LIVING OFFICE · VISUAL EDITION</span>
-          <span class="meta-facts">5 位成员<i></i>6 个功能区<i></i>6+1 工位</span>
+          <span class="meta-kicker">LIVING OFFICE · DIRECTABLE EDITION</span>
+          <span class="meta-facts">可指挥<i></i>5 位成员<i></i>6 个功能区</span>
         </div>
       </header>
 
       <div class="credit" aria-hidden="true">BLENDER / CYCLES <i>·</i> 2026</div>
-      <div class="hint" id="hint" role="status">他们正在走动、开会、去茶水区 · 点击人物或区域可暂停看清</div>
+      <div class="hint" id="hint" role="status">点人物打开人物卡，可以指挥他们走动、开会、坐下 · 点区域可查看空间</div>
 
       <nav class="dock" id="dock" aria-label="空间导航"></nav>
 
@@ -88,8 +82,8 @@
     </noscript>
   </main>
 
-  <script src="data.js?v=3"></script>
-  <script src="data-v3.js?v=3"></script>
-  <script src="app.js?v=3"></script>
+  <script src="data.js?v=4"></script>
+  <script src="data-v4.js?v=4"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
