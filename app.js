@@ -29,20 +29,59 @@
   const zoneById = new Map(C.zones.map((z) => [z.id, z]));
   const defaultHint = hint ? hint.textContent : '';
 
-  const state = { type: 'overview', id: 'overview', cardOpen: false };
+  // -------- team-wide meeting seats ---------------------------------------
+  const CHAIR_LABELS = { chair0: '近左', chair2: '近右', chair3: '远左', chair4: '远中', chair5: '远右' };
+  const CHAIR_ORDER = ['chair0', 'chair2', 'chair3', 'chair4', 'chair5'];
+  const meetingSeats = [];
+  const meetingSeatByUid = new Map();
+  const ownMeetingSeatUid = new Map();
+  C.members.forEach((m) => {
+    const def = V.members[m.id] && V.members[m.id].meeting;
+    if (!def || !def.seat) return;
+    const uid = `meeting:${def.seat}`;
+    let seat = meetingSeatByUid.get(uid);
+    if (!seat) {
+      seat = {
+        kind: 'meeting', uid, id: uid, chair: def.seat,
+        label: CHAIR_LABELS[def.seat] || def.seat,
+        root: [...def.root], approach: [...def.approach],
+        yaw: def.yaw, side: def.side || null, owners: [],
+      };
+      meetingSeats.push(seat);
+      meetingSeatByUid.set(uid, seat);
+    }
+    seat.owners.push(m.id);
+    ownMeetingSeatUid.set(m.id, uid);
+  });
+  meetingSeats.sort((a, b) => CHAIR_ORDER.indexOf(a.chair) - CHAIR_ORDER.indexOf(b.chair));
+
+  const state = { type: 'overview', id: 'overview', cardOpen: false, selectedId: null, followId: null };
+  const audio = { ctx: null, master: null, enabled: false, roomNode: null, footBuffer: null, suspendTimer: 0 };
+  let lightingMode = 'day';
+  let lightingBusy = false;
+  let lightingOverlayOpen = false;
+  const modeLoaded = new Set(['day']);
+  const modeLoadPromises = new Map();
   let metrics = { W: 0, H: 0, bx: 0, by: 0, contain: false };
   let hintTimer = 0;
   let resizeRaf = 0;
   let currentScale = 1;
+  let camTx = 0; let camTy = 0;
+  let followState = null;
   let lastTrigger = null;
   let inputMode = 'pointer';
   const isClean = new URLSearchParams(location.search).get('clean') === '1';
   if (isClean) body.classList.add('clean');
+  if (V.lighting) body.classList.add('lighting-day');
   window.addEventListener('pointerdown', () => { inputMode = 'pointer'; }, true);
   window.addEventListener('keydown', () => { inputMode = 'keyboard'; }, true);
 
   const pinEls = new Map();
   const actorEls = new Map();
+  const actorHits = new Map();
+  const memberChips = new Map();
+  let teamChip = null;
+  let actorHitLayer = null;
 
   /* ------------------------------------------------------------ pins */
   C.members.forEach((m) => {
@@ -63,6 +102,25 @@
     });
     pinEls.set(m.id, b);
     pinLayer.appendChild(b);
+  });
+
+  actorHitLayer = document.createElement('div');
+  actorHitLayer.className = 'actor-hits';
+  actorHitLayer.setAttribute('aria-hidden', 'true');
+  scene.appendChild(actorHitLayer);
+  C.members.forEach((m) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'actor-hit';
+    b.dataset.member = m.id;
+    b.tabIndex = -1;
+    b.setAttribute('aria-label', `选择成员 ${m.name}`);
+    b.addEventListener('click', (event) => {
+      event.stopPropagation();
+      selectMember(m.id);
+    });
+    actorHits.set(m.id, b);
+    actorHitLayer.appendChild(b);
   });
 
   /* ------------------------------------------------------------ hotspots */
@@ -113,6 +171,36 @@
     });
     dockInner.appendChild(b);
   });
+  // People roster in the same dock: one-tap selection without the floating labels.
+  const sep = document.createElement('span');
+  sep.className = 'dock-sep';
+  sep.setAttribute('aria-hidden', 'true');
+  dockInner.appendChild(sep);
+  const peopleLabel = document.createElement('span');
+  peopleLabel.className = 'dock-label';
+  peopleLabel.textContent = '人物';
+  dockInner.appendChild(peopleLabel);
+  C.members.forEach((m) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'member-chip';
+    b.dataset.member = m.id;
+    b.setAttribute('aria-pressed', 'false');
+    b.title = `${m.name} · ${m.role}`;
+    b.setAttribute('aria-label', `选择成员 ${m.name}`);
+    b.style.setProperty('--member-color', m.color);
+    b.innerHTML = `<span class="pin-avatar" aria-hidden="true">${m.initial}</span>`;
+    b.addEventListener('click', () => selectMember(m.id));
+    memberChips.set(m.id, b);
+    dockInner.appendChild(b);
+  });
+  teamChip = document.createElement('button');
+  teamChip.type = 'button';
+  teamChip.className = 'member-chip team-chip';
+  teamChip.setAttribute('aria-label', '打开全员指挥');
+  teamChip.innerHTML = '<span class="team-icon" aria-hidden="true">•••</span><span>全员</span>';
+  teamChip.addEventListener('click', () => selectTeam());
+  dockInner.appendChild(teamChip);
   dock.appendChild(dockInner);
 
   /* ------------------------------------------------------------ layers */
@@ -136,34 +224,105 @@
   }
 
   // Occluders: static Cycles cut-outs that must sit above actors behind them.
-  addSceneLayer('occ', V.assets.occluders.meeting.src, V.assets.occluders.meeting.rect, DEPTH.table);
-  addSceneLayer('occ', V.assets.occluders.boss.src, V.assets.occluders.boss.rect, DEPTH.boss);
+  const occluderEls = {
+    meeting: addSceneLayer('occ', V.assets.occluders.meeting.src, V.assets.occluders.meeting.rect, DEPTH.table),
+    boss: addSceneLayer('occ', V.assets.occluders.boss.src, V.assets.occluders.boss.rect, DEPTH.boss),
+  };
   // The lounge is split into depth-sorted foreground cut-outs (sofa, chairs,
   // coffee table, plants).  Outside actors are depth-sorted against these.
-  V.assets.foregroundLayers.forEach((layer) => addSceneLayer('occ', layer.src, layer.rect, layer.z));
+  const layerEls = new Map();
+  V.assets.foregroundLayers.forEach((layer) => {
+    layerEls.set(layer.name, addSceneLayer('occ', layer.src, layer.rect, layer.z));
+  });
 
   const doorEls = new Map();
   Object.keys(V.doors).forEach((id) => {
     const door = V.doors[id];
     const asset = V.assets.doors[id];
-    const el = addSceneLayer('door', asset.src, asset.rect, depthZ(door.line));
+    const wall = door.wall || 'y';
+    const open = wall === 'y' ? door.open_x : door.open_y;
+    const centerY = wall === 'y' ? door.line : (open[0] + open[1]) / 2;
+    const z = door.z != null ? door.z : depthZ(wall === 'y' ? door.line : centerY);
+    const el = addSceneLayer('door', asset.src, asset.rect, z);
     el.dataset.door = id;
     doorEls.set(id, el);
   });
 
-  /* ------------------------------------------------------------ actor nodes */
-  function walkUrl(id, yaw) {
-    return V.actor.walk.replace('{id}', id).replace('{yaw}', String(yaw).padStart(3, '0'));
+  /* ------------------------------------------------------------ route overlay */
+  const routeSvg = document.createElementNS(NS, 'svg');
+  routeSvg.setAttribute('class', 'route-layer');
+  routeSvg.setAttribute('viewBox', '0 0 16 9');
+  routeSvg.setAttribute('preserveAspectRatio', 'none');
+  routeSvg.setAttribute('aria-hidden', 'true');
+  const routeLive = document.createElementNS(NS, 'g');
+  const routePreview = document.createElementNS(NS, 'g');
+  routeSvg.appendChild(routeLive);
+  routeSvg.appendChild(routePreview);
+  scene.appendChild(routeSvg);
+  let targetPreview = null;
+
+  // A quiet bit of tea-area life: warm steam rising from the counter cups.
+  // Built after the projection matrix and agents exist (called from boot).
+  function buildSteamLayer() {
+    const steamLayer = document.createElement('div');
+    steamLayer.className = 'steam-layer';
+    steamLayer.setAttribute('aria-hidden', 'true');
+    [
+      { x: 11.65, y: -9.39, z: 1.10, w: 1.6, h: 5.7, dur: 7.4, delay: 0.2, drift: 22 },
+      { x: 11.37, y: -9.40, z: 1.07, w: 1.3, h: 4.9, dur: 6.6, delay: 1.7, drift: -18 },
+      { x: 11.23, y: -9.40, z: 1.07, w: 1.15, h: 4.6, dur: 7.8, delay: 3.3, drift: 16 },
+      { x: 12.33, y: -9.18, z: 1.27, w: 1.0, h: 4.0, dur: 8.4, delay: 2.4, drift: -12 },
+    ].forEach((spec) => {
+      const pt = project(spec.x, spec.y, spec.z);
+      const wisp = document.createElement('span');
+      wisp.className = 'steam-wisp';
+      wisp.style.left = `${pt.u * 100}%`;
+      wisp.style.top = `${pt.v * 100}%`;
+      wisp.style.setProperty('--steam-w', `${spec.w}%`);
+      wisp.style.setProperty('--steam-h', `${spec.h}%`);
+      wisp.style.setProperty('--steam-dur', `${spec.dur}s`);
+      wisp.style.setProperty('--steam-delay', `${spec.delay}s`);
+      wisp.style.setProperty('--steam-drift', `${spec.drift}%`);
+      steamLayer.appendChild(wisp);
+    });
+    scene.appendChild(steamLayer);
   }
-  function sitUrl(id, yaw) {
-    return V.actor.sit.replace('{id}', id).replace('{yaw}', String(yaw).padStart(3, '0'));
+
+  /* ------------------------------------------------------------ actor nodes */
+  function modeDef(key) {
+    return V.lighting && V.lighting.modes && V.lighting.modes[key];
+  }
+  function modeTemplate(modeKey, kind) {
+    const def = modeDef(modeKey);
+    if (def) {
+      if (kind === 'transition') return def.transition || (V.actor.transition && V.actor.transition.path) || '';
+      if (def[kind]) return def[kind];
+    }
+    if (kind === 'transition') return (V.actor.transition && V.actor.transition.path) || '';
+    return V.actor[kind] || '';
+  }
+  function spriteUrl(modeKey, kind, id, yaw) {
+    const template = modeTemplate(modeKey, kind);
+    if (!template) return '';
+    return template.replace('{id}', id).replace('{yaw}', String(yaw).padStart(3, '0'));
+  }
+  function walkUrl(id, yaw) { return spriteUrl(lightingMode, 'walk', id, yaw); }
+  function sitUrl(id, yaw) { return spriteUrl(lightingMode, 'sit', id, yaw); }
+  function transUrl(id, yaw) { return spriteUrl(lightingMode, 'transition', id, yaw); }
+  function transHeadOffset(id, yaw, frame) {
+    const table = V.actor.transition && V.actor.transition.headOffsets;
+    if (!table) return null;
+    const row = table[id] && table[id][String(yaw)];
+    if (!row) return null;
+    const v = row[frame];
+    return Number.isFinite(v) ? v : null;
   }
 
   const frameW = V.actor.frameHeight * (384 / 512) * (9 / 16) * 100;
   const frameH = V.actor.frameHeight * 100;
 
   C.members.forEach((m) => {
-    ['stand', 'sit'].forEach((kind) => {
+    ['stand', 'sit', 'transition'].forEach((kind) => {
       const el = document.createElement('div');
       el.className = `actor ${kind === 'sit' ? 'actor-sit' : 'actor-stand'}`;
       el.dataset.member = m.id;
@@ -173,6 +332,10 @@
       el.style.transform = `translate(-${V.actor.anchorU * 100}%, -${V.actor.anchorV * 100}%)`;
       if (kind === 'sit') {
         el.style.backgroundSize = '100% 100%';
+        el.style.backgroundPosition = '0% 0%';
+      } else if (kind === 'transition') {
+        const n = (V.actor.transition && V.actor.transition.frames) || 8;
+        el.style.backgroundSize = `${n * 100}% 100%`;
         el.style.backgroundPosition = '0% 0%';
       }
       el.style.opacity = '0';
@@ -385,14 +548,19 @@
   const doors = new Map();
   Object.keys(V.doors).forEach((id) => {
     const d = V.doors[id];
-    const centerX = d.open_x ? (d.open_x[0] + d.open_x[1]) / 2 : d.line;
-    const centerY = d.line;
+    const wall = d.wall || 'y';
+    const open = wall === 'y' ? d.open_x : d.open_y;
+    const centerX = wall === 'y' ? (open[0] + open[1]) / 2 : d.line;
+    const centerY = wall === 'y' ? d.line : (open[0] + open[1]) / 2;
     doors.set(id, {
       id,
+      wall,
       line: d.line,
       openX: d.open_x,
+      openY: d.open_y,
+      open,
       center: { x: centerX, y: centerY },
-      width: d.open_x[1] - d.open_x[0],
+      width: open[1] - open[0],
       progress: 0,
       target: 0,
       el: doorEls.get(id),
@@ -401,11 +569,13 @@
 
   function segmentDoorCross(a, b, door) {
     if (door.line == null) return false;
-    const ay = a.y - door.line; const by = b.y - door.line;
+    const byAxis = door.wall === 'y';
+    const ay = (byAxis ? a.y : a.x) - door.line;
+    const by = (byAxis ? b.y : b.x) - door.line;
     if (!((ay <= 1e-7 && by > 1e-7) || (ay >= -1e-7 && by < -1e-7))) return false;
     const t = (0 - ay) / (by - ay);
-    const x = a.x + (b.x - a.x) * t;
-    return x >= door.openX[0] - 0.04 && x <= door.openX[1] + 0.04;
+    const other = byAxis ? a.x + (b.x - a.x) * t : a.y + (b.y - a.y) * t;
+    return other >= door.open[0] - 0.04 && other <= door.open[1] + 0.04;
   }
   function pathDoors(path) {
     const set = new Set();
@@ -417,7 +587,10 @@
     return set;
   }
   function inDoorZone(x, y, door) {
-    return x >= door.openX[0] - 0.02 && x <= door.openX[1] + 0.02 && Math.abs(y - door.line) <= 0.27;
+    if (door.wall === 'y') {
+      return x >= door.open[0] - 0.02 && x <= door.open[1] + 0.02 && Math.abs(y - door.line) <= 0.27;
+    }
+    return y >= door.open[0] - 0.02 && y <= door.open[1] + 0.02 && Math.abs(x - door.line) <= 0.27;
   }
 
   /* ------------------------------------------------------------ actors + sim */
@@ -428,6 +601,7 @@
     last: 0,
     target: null,
     compact: null,
+    routesVisible: false,
   };
 
   const agents = new Map();
@@ -437,15 +611,38 @@
     const row = V.actor.sitHeadOffsets[id] || {};
     return Number(row[String(yaw)] != null ? row[String(yaw)] : 0.09);
   }
-  function showSeatFromDef(kind, id, def) {
+  function makeWorkSeat(id, def) {
     return {
-      kind, id,
+      kind: 'work', uid: `work:${id}`, id,
       root: [...def.root],
       approach: [...def.approach],
       yaw: def.yaw,
       side: def.side || null,
-      chair: def.seat || null,
+      chair: null,
     };
+  }
+  function meetingSeatTakenByOther(seat, selfId) {
+    if (!seat) return true;
+    for (const b of agents.values()) {
+      if (b.id === selfId) continue;
+      if (b.reservedSeatUid === seat.uid) return true;
+    }
+    return false;
+  }
+  function freeMeetingSeats(selfId) {
+    return meetingSeats.filter((seat) => !meetingSeatTakenByOther(seat, selfId));
+  }
+  function preferredMeetingSeat(a, excludeUid = null) {
+    const own = meetingSeatByUid.get(ownMeetingSeatUid.get(a.id));
+    if (own && own.uid !== excludeUid && !meetingSeatTakenByOther(own, a.id)) return own;
+    const free = freeMeetingSeats(a.id).filter((seat) => seat.uid !== excludeUid);
+    if (!free.length) return null;
+    free.sort((u, v) => {
+      const du = dist2(u.approach[0], u.approach[1], a.pos.x, a.pos.y);
+      const dv = dist2(v.approach[0], v.approach[1], a.pos.x, a.pos.y);
+      return du - dv;
+    });
+    return free[0];
   }
   function standingDef(root, yaw, activity, label) {
     return { type: 'stand', pos: [...root], yaw, activity, label };
@@ -487,6 +684,14 @@
       a._sitYaw = yaw;
     }
   }
+  function setTransitionImage(a, yaw) {
+    const el = actorEls.get(`${a.id}:transition`);
+    if (!el) return;
+    if (a._transYaw !== yaw) {
+      el.style.backgroundImage = `url("${transUrl(a.id, yaw)}")`;
+      a._transYaw = yaw;
+    }
+  }
 
   function calculateZ(a) {
     const p = a.pos;
@@ -523,10 +728,31 @@
     const root = project(a.pos.x, a.pos.y, a.pos.z);
     const stand = actorEls.get(`${a.id}:stand`);
     const sit = actorEls.get(`${a.id}:sit`);
+    const trans = actorEls.get(`${a.id}:transition`);
     const z = calculateZ(a);
     const blend = clamp01(a.poseBlend);
-    const standOpacity = 1 - blend;
-    [stand, sit].forEach((el) => {
+    const tr = a.transition;
+    const p = tr ? clamp01(tr.t / tr.dur) : 0;
+    const inFade = ease(clamp01(p / 0.18));
+    const outFade = ease(clamp01((p - 0.78) / 0.22));
+    const T = V.actor.transition || {};
+    const N = T.frames || 8;
+    const transFrame = tr ? clamp(Math.floor((tr.type === 'sit' ? p : 1 - p) * N), 0, N - 1) : 0;
+    let standOpacity = 1 - blend;
+    let sitOpacity = blend;
+    let transOpacity = 0;
+    if (tr) {
+      if (tr.type === 'sit') {
+        standOpacity = 1 - inFade;
+        sitOpacity = 0;
+        transOpacity = inFade;
+      } else {
+        sitOpacity = 1 - inFade;
+        standOpacity = outFade;
+        transOpacity = inFade * (1 - outFade);
+      }
+    }
+    [stand, sit, trans].forEach((el) => {
       if (!el) return;
       el.style.setProperty('--u', String(root.u));
       el.style.setProperty('--v', String(root.v));
@@ -542,17 +768,89 @@
       }
     }
     if (sit) {
-      sit.style.opacity = String(blend);
+      sit.style.opacity = String(sitOpacity);
       setSitImage(a, a.yaw);
+    }
+    if (trans) {
+      trans.style.opacity = String(transOpacity);
+      if (tr) setTransitionImage(a, a.yaw);
+      if (a._transFrame !== transFrame) {
+        trans.style.backgroundPosition = `${N > 1 ? (transFrame * 100) / (N - 1) : 0}% 0%`;
+        a._transFrame = transFrame;
+      }
     }
     const pin = pinEls.get(a.id);
     if (pin) {
       const standOff = V.actor.standHeadOffset;
       const sitOff = sitHeadOffset(a.id, a.yaw);
-      const off = lerp(standOff, sitOff, blend);
+      let off;
+      if (tr) {
+        const row = T.headOffsets && T.headOffsets[a.id] && T.headOffsets[a.id][String(a.yaw)];
+        const frameOff = row ? Number(row[transFrame]) : NaN;
+        if (Number.isFinite(frameOff)) {
+          const standFrame = Number(row[0]); const sitFrame = Number(row[N - 1]);
+          const denom = standFrame - sitFrame;
+          const standness = Math.abs(denom) > 1e-6 ? clamp01((frameOff - sitFrame) / denom) : 0;
+          off = lerp(sitOff, standOff, standness);
+        } else {
+          off = lerp(standOff, sitOff, blend);
+        }
+      } else {
+        off = lerp(standOff, sitOff, blend);
+      }
       pin.style.setProperty('--u', String(root.u));
       pin.style.setProperty('--v', String(root.v - off));
     }
+    const hit = actorHits.get(a.id);
+    if (hit) {
+      hit.style.setProperty('--u', String(root.u));
+      hit.style.setProperty('--v', String(root.v - 0.052));
+    }
+  }
+
+  function routePoint(p) {
+    const uv = project(p.x, p.y, p.z);
+    return `${(uv.u * 16).toFixed(4)} ${(uv.v * 9).toFixed(4)}`;
+  }
+  function appendRoute(group, points, color, className) {
+    if (!points || points.length < 2) return;
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('class', `route ${className || ''}`);
+    path.style.stroke = color || '#b45f3c';
+    path.setAttribute('d', 'M' + points.map(routePoint).join(' L'));
+    group.appendChild(path);
+  }
+  function appendTargetRing(group, p, color) {
+    const u = project(p.x, p.y, p.z);
+    const cx = (u.u * 16).toFixed(4);
+    const cy = (u.v * 9).toFixed(4);
+    const ring = document.createElementNS(NS, 'circle');
+    ring.setAttribute('class', 'target-ring');
+    ring.setAttribute('cx', cx); ring.setAttribute('cy', cy); ring.setAttribute('r', '0.11');
+    ring.style.stroke = color || '#b45f3c';
+    group.appendChild(ring);
+    const dot = document.createElementNS(NS, 'circle');
+    dot.setAttribute('class', 'target-dot');
+    dot.setAttribute('cx', cx); dot.setAttribute('cy', cy); dot.setAttribute('r', '0.026');
+    dot.style.fill = color || '#b45f3c';
+    group.appendChild(dot);
+  }
+  function renderRoutes() {
+    routeLive.replaceChildren();
+    routePreview.replaceChildren();
+    if (sim.routesVisible) {
+      for (const a of agents.values()) {
+        if (a.state !== 'walking' || !a.path || a.pathIndex >= a.path.length) continue;
+        const m = memberById.get(a.id);
+        const pts = [{ x: a.pos.x, y: a.pos.y, z: a.pos.z }, ...a.path.slice(a.pathIndex)];
+        appendRoute(routeLive, pts, m && m.color, 'is-live');
+      }
+    }
+    if (targetPreview) {
+      appendRoute(routePreview, targetPreview.path, targetPreview.color, 'is-preview');
+      appendTargetRing(routePreview, targetPreview.target, targetPreview.color);
+    }
+    routeSvg.classList.toggle('has-preview', !!targetPreview);
   }
 
   function setCompact(compact) {
@@ -573,13 +871,14 @@
         d._frame = f;
       }
     });
+    renderRoutes();
   }
 
   function initAgents() {
     C.members.forEach((m, index) => {
       const def = V.members[m.id];
       if (!def) return;
-      const seat = showSeatFromDef('work', m.id, def.work);
+      const seat = makeWorkSeat(m.id, def.work);
       const [x, y, z] = def.work.root;
       const a = {
         id: m.id,
@@ -590,6 +889,11 @@
         poseBlend: 1,
         pos: { x, y, z },
         seat,
+        reservedSeatUid: null,
+        _progressStall: 0,
+        _steerTarget: null,
+        _steerDist: null,
+        _steerBest: null,
         path: null,
         pathIndex: 0,
         routeDoors: new Set(),
@@ -638,6 +942,10 @@
     a.path = path;
     a.pathIndex = 1;
     a.routeDoors = pathDoors(path);
+    a._progressStall = 0;
+    a._steerTarget = null;
+    a._steerDist = null;
+    a._steerBest = null;
     a.target = target;
     a.targetAction = targetAction;
     a.targetSeat = targetSeat;
@@ -654,7 +962,7 @@
     a.transition = {
       type: 'sit',
       t: 0,
-      dur: 0.48,
+      dur: 0.64,
       from: { ...a.pos },
       to: { x: seat.root[0], y: seat.root[1], z: seat.root[2] },
       fromBlend: a.poseBlend,
@@ -662,6 +970,7 @@
     };
     a.state = 'sitting';
     a.seat = seat;
+    a.reservedSeatUid = seat.kind === 'meeting' ? seat.uid : null;
     a.activity = seat.kind;
     a.yaw = seat.yaw;
     a.path = null;
@@ -679,7 +988,7 @@
     a.transition = {
       type: 'stand',
       t: 0,
-      dur: 0.44,
+      dur: 0.58,
       from: { ...a.pos },
       to: { x: seat.approach[0], y: seat.approach[1], z: floorZ(seat.approach[0]) },
       fromBlend: a.poseBlend,
@@ -705,40 +1014,71 @@
       if (a.state !== 'walking') return false;
       a.path = null; a.pathIndex = 0; a.target = null; a.targetSeat = null; a.targetAction = null;
       a.routeDoors = new Set(); a.state = 'standing'; a.activity = 'free'; a.seat = null;
+      a._progressStall = 0; a._steerTarget = null; a._steerDist = null; a._steerBest = null;
       a.poseBlend = 0; a.transition = null; a.pendingCommand = null;
+      a.reservedSeatUid = null;
       return true;
     }
 
-    if (a.transition) {
-      a.pendingCommand = { action, options };
-      return true;
-    }
+    let normalized = { ...options };
+    let meetingSeat = null;
 
-    let target = null;
-    let currentSeat = a.seat;
-    if (action === 'meeting') {
-      if (a.state === 'seated_meeting') return false;
-      target = { type: 'seat', seat: showSeatFromDef('meeting', id, a.def.meeting) };
+    if (action === 'meeting' || action === 'meetingSeat') {
+      if (action === 'meeting' && a.state === 'seated_meeting') return false;
+      meetingSeat = action === 'meetingSeat'
+        ? (meetingSeatByUid.get(options.seatUid) || null)
+        : preferredMeetingSeat(a);
+      if (!meetingSeat) return false;
+      if (action === 'meetingSeat' && a.seat && a.seat.kind === 'meeting' && a.seat.uid === meetingSeat.uid) return false;
+      if (meetingSeatTakenByOther(meetingSeat, a.id)) return false;
     } else if (action === 'work') {
       if (a.state === 'seated_work') return false;
-      target = { type: 'seat', seat: showSeatFromDef('work', id, a.def.work) };
     } else if (action === 'tea') {
       if (a.state === 'standing' && a.activity === 'tea' && !a.path) return false;
-      target = { type: 'stand', pos: a.def.tea.root, yaw: a.def.tea.yaw, activity: 'tea' };
     } else if (action === 'stand') {
-      if (!agentIsSeated(a)) return false;
-      if (a.transition) return false;
-      a.pendingCommand = { action: 'stand' };
-      return startStandUp(a);
+      if (!agentIsSeated(a) || a.transition) return false;
     } else if (action === 'free') {
       if (!options.position) return false;
-      target = { type: 'stand', pos: [options.position.x, options.position.y], yaw: null, activity: 'free' };
     } else {
       return false;
     }
 
+    const previousReservation = a.reservedSeatUid;
+
+    // A command arriving during an existing sit / stand transition is queued.
+    if (a.transition) {
+      if (meetingSeat) {
+        a.reservedSeatUid = meetingSeat.uid;
+        a.pendingCommand = { action, options: { ...normalized, seatUid: meetingSeat.uid } };
+      } else {
+        if (action === 'work' || action === 'tea' || action === 'free' || action === 'stand') a.reservedSeatUid = null;
+        a.pendingCommand = { action, options: normalized };
+      }
+      return true;
+    }
+
+    let target = null;
+    if (meetingSeat) {
+      a.reservedSeatUid = meetingSeat.uid;
+      normalized = { ...normalized, seatUid: meetingSeat.uid };
+      target = { type: 'seat', seat: meetingSeat };
+    } else if (action === 'work') {
+      a.reservedSeatUid = null;
+      target = { type: 'seat', seat: makeWorkSeat(a.id, a.def.work) };
+    } else if (action === 'tea') {
+      a.reservedSeatUid = null;
+      target = { type: 'stand', pos: a.def.tea.root, yaw: a.def.tea.yaw, activity: 'tea' };
+    } else if (action === 'free') {
+      a.reservedSeatUid = null;
+      target = { type: 'stand', pos: [options.position.x, options.position.y], yaw: null, activity: 'free' };
+    } else if (action === 'stand') {
+      a.reservedSeatUid = null;
+      a.pendingCommand = { action: 'stand' };
+      return startStandUp(a);
+    }
+
     if (agentIsSeated(a)) {
-      a.pendingCommand = { action, options };
+      a.pendingCommand = { action, options: normalized };
       return startStandUp(a);
     }
 
@@ -746,7 +1086,11 @@
     if (a.state === 'walking') {
       a.path = null; a.routeDoors = new Set();
     }
-    return startWalking(a, target);
+    const ok = startWalking(a, target);
+    if (!ok) {
+      a.reservedSeatUid = previousReservation;
+    }
+    return ok;
   }
 
   function finishWalking(a, target) {
@@ -757,6 +1101,11 @@
     a.state = 'standing';
     a.activity = target.activity || 'free';
     a.seat = null;
+    a.reservedSeatUid = null;
+    a._progressStall = 0;
+    a._steerTarget = null;
+    a._steerDist = null;
+    a._steerBest = null;
     a.poseBlend = 0;
     a.transition = null;
     a.path = null;
@@ -816,9 +1165,35 @@
     }
     const target = a.path[a.pathIndex];
     const step = 1.35 * dt;
+    // Detect "moving but not progressing" jitter (e.g. a colleague standing
+    // exactly on the next A* point).  Full blocking has its own timer below;
+    // this catches the case where tiny legal side-steps keep resetting that
+    // timer while the agent never gets closer to its waypoint.
+    const dToWaypoint = dist2(a.pos.x, a.pos.y, target.x, target.y);
+    const sameWaypoint = a._steerTarget && a._steerTarget.x === target.x && a._steerTarget.y === target.y;
+    if (!sameWaypoint) {
+      a._progressStall = 0;
+      a._steerBest = dToWaypoint;
+    } else if (dToWaypoint < a._steerBest - 0.015) {
+      a._progressStall = 0;
+      a._steerBest = dToWaypoint;
+    } else {
+      if (dToWaypoint < a._steerBest) a._steerBest = dToWaypoint;
+      a._progressStall += dt;
+    }
+    a._steerTarget = { x: target.x, y: target.y };
+    a._steerDist = dToWaypoint;
+    // Real progress is measured against the best distance seen for this
+    // waypoint, not the previous frame, otherwise a 1 cm left/right jitter
+    // resets the timer forever.  A persistent knot gets a controlled closer
+    // pass (0.15 m); the normal crowd fallback below remains 0.18–0.30 m.
+    if (a._progressStall > 0.8) a.sep = Math.min(a.sep, 0.15);
     let desired = Math.atan2(target.y - a.pos.y, target.x - a.pos.x);
     const baseX = a.pos.x; const baseY = a.pos.y;
-    const angles = [0, 0.32, -0.32, 0.64, -0.64, 0.96, -0.96, 1.3, -1.3];
+    // Wide side/back steps matter in open tea/desk areas: when someone is
+    // standing directly on the static A* line, a 75-degree cone can still be
+    // fully blocked by their body even though there is plenty of room around.
+    const angles = [0, 0.32, -0.32, 0.64, -0.64, 0.96, -0.96, 1.3, -1.3, 1.65, -1.65, 2.0, -2.0, 2.5, -2.5, Math.PI];
     let chosen = null;
     for (const scale of [1, 0.55, 0.25]) {
       for (const ang of angles) {
@@ -864,7 +1239,7 @@
       return;
     }
     a.blocked = 0;
-    if (a.sep < 0.31) a.sep = Math.min(0.31, a.sep + 0.22 * dt);
+    if (a.sep < 0.31 && a._progressStall < 0.8) a.sep = Math.min(0.31, a.sep + 0.22 * dt);
     const fromPos = { x: a.pos.x, y: a.pos.y, z: a.pos.z };
     const newZ = floorZ(chosen.x);
     const toPos = { x: chosen.x, y: chosen.y, z: newZ };
@@ -899,6 +1274,7 @@
   function updateSim(dt) {
     sim.time += dt;
     updateDoors(dt);
+    updateSoundscape();
     for (const a of agents.values()) {
       if (a.transition) {
         updateTransition(a, dt);
@@ -916,6 +1292,7 @@
     sim.last = now;
     if (!sim.ready || sim.paused) return;
     updateSim(dt);
+    if (state.followId) updateFollowCamera(dt);
   }
 
   /* ------------------------------------------------------------ preload */
@@ -928,11 +1305,280 @@
     });
   }
 
+  /* ------------------------------------------------------------ offline lighting modes */
+  function modeLabel(key) {
+    const def = modeDef(key);
+    return def ? def.label : key;
+  }
+  function updateLightingLabel() {
+    const el = document.getElementById('lightModeLabel');
+    if (el) el.textContent = V.lighting ? ` · ${modeLabel(lightingMode)}` : '';
+  }
+  function modeUrls(key) {
+    const def = modeDef(key);
+    const urls = new Set();
+    if (!def) return urls;
+    if (def.base) {
+      if (def.base.src) urls.add(def.base.src);
+      (def.base.srcset || '').split(',').forEach((part) => {
+        const token = part.trim().split(/\s+/)[0];
+        if (token) urls.add(token);
+      });
+    }
+    Object.values(def.layers || {}).forEach((src) => urls.add(src));
+    Object.values(def.occluders || {}).forEach((src) => urls.add(src));
+    Object.values(def.doors || {}).forEach((src) => urls.add(src));
+    C.members.forEach((m) => {
+      V.actor.yaws.forEach((yaw) => {
+        urls.add(spriteUrl(key, 'walk', m.id, yaw));
+        urls.add(spriteUrl(key, 'sit', m.id, yaw));
+      });
+      const transYaws = (V.actor.transition && V.actor.transition.yaws) || [];
+      transYaws.forEach((yaw) => urls.add(spriteUrl(key, 'transition', m.id, yaw)));
+    });
+    return urls;
+  }
+  function loadLightingImage(url) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(true);
+      img.onerror = () => resolve(false);
+      img.src = url;
+    });
+  }
+  function preloadLightingMode(key) {
+    if (modeLoaded.has(key)) return Promise.resolve(true);
+    if (modeLoadPromises.has(key)) return modeLoadPromises.get(key);
+    const def = modeDef(key);
+    if (!def) return Promise.resolve(false);
+    const urls = [...modeUrls(key)].filter(Boolean);
+    const promise = Promise.all(urls.map(loadLightingImage)).then((results) => {
+      const ok = results.every(Boolean);
+      if (ok) modeLoaded.add(key);
+      else modeLoadPromises.delete(key);
+      return ok;
+    });
+    modeLoadPromises.set(key, promise);
+    return promise;
+  }
+  function showLightingLoader(key) {
+    lightingOverlayOpen = true;
+    const caption = $('.loader-caption', loader);
+    if (caption) {
+      caption.textContent = key === 'night' ? '正在点起夜灯' : key === 'dusk' ? '正在布置黄昏的光' : '正在回到日间';
+    }
+    loader.classList.remove('lighting-day', 'lighting-dusk', 'lighting-night');
+    loader.classList.add(`lighting-${key}`);
+    loader.classList.add('is-mode');
+    loader.classList.remove('is-done');
+    loader.setAttribute('aria-hidden', 'false');
+  }
+  function hideLightingLoader() {
+    loader.classList.add('is-done');
+    window.setTimeout(() => {
+      if (loader.classList.contains('is-done')) {
+        loader.classList.remove('is-mode');
+        loader.setAttribute('aria-hidden', 'true');
+        lightingOverlayOpen = false;
+      }
+    }, 1000);
+  }
+  function applyLightingMode(key) {
+    const def = modeDef(key);
+    if (!def) return false;
+    lightingMode = key;
+    updateLightingLabel();
+
+    if (def.base) {
+      if (def.base.srcset != null) basePlate.srcset = def.base.srcset;
+      if (def.base.src) basePlate.src = def.base.src;
+    }
+    if (def.layers) {
+      layerEls.forEach((el, name) => {
+        const src = def.layers[name];
+        if (src) el.style.backgroundImage = `url("${src}")`;
+      });
+    }
+    if (def.occluders) {
+      Object.keys(occluderEls).forEach((name) => {
+        const src = def.occluders[name];
+        if (src) occluderEls[name].style.backgroundImage = `url("${src}")`;
+      });
+    }
+    if (def.doors) {
+      Object.keys(doorEls).forEach((name) => {
+        const src = def.doors[name];
+        if (src) doorEls[name].style.backgroundImage = `url("${src}")`;
+      });
+    }
+
+    body.classList.remove('lighting-day', 'lighting-dusk', 'lighting-night');
+    body.classList.add(`lighting-${key}`);
+
+    // Force every sprite cache to resolve against the new mode.
+    for (const a of agents.values()) {
+      a._standYaw = null;
+      a._sitYaw = null;
+      a._transYaw = null;
+    }
+    renderAll();
+    if (state.cardOpen && state.type === 'team') {
+      const st = panel.scrollTop;
+      renderTeamCard();
+      panel.scrollTop = st;
+    }
+    return true;
+  }
+  async function setLightingMode(key) {
+    if (lightingBusy || key === lightingMode) return;
+    if (!modeDef(key)) return;
+    lightingBusy = true;
+    const shouldLoad = !modeLoaded.has(key);
+    if (shouldLoad) {
+      showLightingLoader(key);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const ok = await preloadLightingMode(key);
+      if (!ok) {
+        hideLightingLoader();
+        lightingBusy = false;
+        showHint('光线资源未能加载，请稍后再试', 3200);
+        return;
+      }
+    }
+    applyLightingMode(key);
+    if (shouldLoad) {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      hideLightingLoader();
+    }
+    lightingBusy = false;
+  }
+
+  /* ------------------------------------------------------------ synthesized soundscape */
+  function makeNoiseBuffer(ctx, seconds, kind) {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch += 1) {
+      const data = buf.getChannelData(ch);
+      let brown = 0;
+      for (let i = 0; i < len; i += 1) {
+        const white = Math.random() * 2 - 1;
+        if (kind === 'brown') {
+          brown = (brown + 0.02 * white) / 1.02;
+          data[i] = brown * 3.2;
+        } else {
+          data[i] = white;
+        }
+      }
+    }
+    return buf;
+  }
+  function ensureAudio() {
+    if (audio.ctx) return audio.ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    const ctx = new AC();
+    const master = ctx.createGain();
+    master.gain.value = 0;
+    master.connect(ctx.destination);
+
+    // Soft room tone: very low filtered brown noise with a slow breathing LFO.
+    const room = ctx.createBufferSource();
+    room.buffer = makeNoiseBuffer(ctx, 4, 'brown');
+    room.loop = true;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 360; lp.Q.value = 0.4;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 55;
+    const roomGain = ctx.createGain(); roomGain.gain.value = 0.34;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 0.065;
+    const lfoGain = ctx.createGain(); lfoGain.gain.value = 0.07;
+    lfo.connect(lfoGain); lfoGain.connect(roomGain.gain);
+    room.connect(hp); hp.connect(lp); lp.connect(roomGain); roomGain.connect(master);
+    room.start(); lfo.start();
+
+    // A very distant air / room sheen, mostly there to keep the room from feeling silent.
+    const air = ctx.createBufferSource(); air.buffer = makeNoiseBuffer(ctx, 3, 'white'); air.loop = true;
+    const airBand = ctx.createBiquadFilter(); airBand.type = 'bandpass'; airBand.frequency.value = 900; airBand.Q.value = 0.35;
+    const airGain = ctx.createGain(); airGain.gain.value = 0.012;
+    air.connect(airBand); airBand.connect(airGain); airGain.connect(master); air.start();
+
+    // Short filtered noise burst for footsteps.
+    const foot = ctx.createBufferSource();
+    const footBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.12), ctx.sampleRate);
+    const fd = footBuf.getChannelData(0);
+    for (let i = 0; i < fd.length; i += 1) {
+      const t = i / fd.length;
+      fd[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 3.5);
+    }
+    foot.buffer = footBuf;
+
+    audio.ctx = ctx;
+    audio.master = master;
+    audio.roomNode = room;
+    audio.footBuffer = footBuf;
+    return ctx;
+  }
+  function setAmbientSound(on) {
+    if (on) {
+      const ctx = ensureAudio();
+      if (!ctx) return;
+      window.clearTimeout(audio.suspendTimer);
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      audio.enabled = true;
+      const now = ctx.currentTime;
+      audio.master.gain.cancelScheduledValues(now);
+      audio.master.gain.setTargetAtTime(0.17, now, 0.8);
+    } else {
+      audio.enabled = false;
+      if (audio.ctx && audio.master) {
+        const now = audio.ctx.currentTime;
+        audio.master.gain.cancelScheduledValues(now);
+        audio.master.gain.setTargetAtTime(0, now, 0.25);
+        audio.suspendTimer = window.setTimeout(() => {
+          if (!audio.enabled && audio.ctx && audio.ctx.state === 'running') audio.ctx.suspend().catch(() => {});
+        }, 1200);
+      }
+    }
+    updateAudioButton();
+  }
+  function updateAudioButton() {
+    const b = panel.querySelector('[data-setting="sound"]');
+    if (!b) return;
+    b.classList.toggle('is-on', audio.enabled);
+    b.setAttribute('aria-pressed', audio.enabled ? 'true' : 'false');
+  }
+  function footstep(level, pan) {
+    if (!audio.enabled || !audio.ctx) return;
+    const ctx = audio.ctx;
+    const src = ctx.createBufferSource(); src.buffer = audio.footBuffer;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 240 + Math.random() * 120; bp.Q.value = 0.8;
+    const g = ctx.createGain();
+    const now = ctx.currentTime;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(level, now + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.11);
+    if (ctx.createStereoPanner) {
+      const p = ctx.createStereoPanner(); p.pan.value = pan;
+      src.connect(bp); bp.connect(g); g.connect(p); p.connect(audio.master);
+    } else {
+      src.connect(bp); bp.connect(g); g.connect(audio.master);
+    }
+    src.start(now);
+  }
+  function updateSoundscape() {
+    if (!audio.enabled || !audio.ctx) return;
+    for (const a of agents.values()) {
+      if (a.state !== 'walking' || a._moving === false) continue;
+      if (a._nextStepAt == null) a._nextStepAt = sim.time + 0.18 + Math.random() * 0.2;
+      if (sim.time >= a._nextStepAt) {
+        a._nextStepAt = sim.time + 0.33 + Math.random() * 0.06;
+        footstep(0.045, (a.pos.x - 7.0) / 6.0);
+      }
+    }
+  }
+
   function preloadAll() {
     const urls = new Set();
     urls.add(V.base.src);
-    urls.add(V.assets.doors.meeting.src);
-    urls.add(V.assets.doors.gpt.src);
+    Object.keys(V.assets.doors).forEach((id) => urls.add(V.assets.doors[id].src));
     urls.add(V.assets.occluders.meeting.src);
     urls.add(V.assets.occluders.boss.src);
     V.assets.foregroundLayers.forEach((layer) => urls.add(layer.src));
@@ -941,6 +1587,10 @@
         urls.add(walkUrl(m.id, yaw));
         urls.add(sitUrl(m.id, yaw));
       });
+      if (V.actor.transition) {
+        const transYaws = V.actor.transition.yaws || V.actor.yaws;
+        transYaws.forEach((yaw) => urls.add(transUrl(m.id, yaw)));
+      }
     });
     const jobs = [];
     urls.forEach((url) => jobs.push(preloadImage(url)));
@@ -957,12 +1607,43 @@
   );
   const memberPills = (ids) => `<div class="card-members">${ids.map((id) => memberPill(memberById.get(id))).join('')}</div>`;
 
+  function seatPickerMarkup(id) {
+    const a = agents.get(id);
+    if (!a) return '';
+    const currentUid = a.seat && a.seat.kind === 'meeting' ? a.seat.uid : null;
+    const reservedUid = a.reservedSeatUid || currentUid;
+    const chips = meetingSeats.map((seat) => {
+      const other = [...agents.values()].find((b) => b.id !== id && b.reservedSeatUid === seat.uid);
+      const mine = reservedUid === seat.uid;
+      let label = seat.label;
+      let stateText = '空位';
+      let disabled = '';
+      let cls = 'seat-chip';
+      if (other) {
+        const om = memberById.get(other.id);
+        stateText = om ? `${om.initial} 已占` : '已占';
+        cls += ' is-taken';
+        disabled = 'disabled';
+      } else if (mine) {
+        stateText = a.state === 'seated_meeting' && currentUid === seat.uid ? '当前' : '已定';
+        cls += ' is-current';
+        disabled = 'disabled';
+      }
+      return `<button type="button" class="${cls}" data-action="seat" data-seat="${seat.uid}" ${disabled}
+        title="${seat.label} · ${stateText}">${label}<small>${stateText}</small></button>`;
+    }).join('');
+    return `<div class="seat-picker">
+      <span class="card-section-label">或指定会议座位</span>
+      <div class="seat-row">${chips}</div>
+    </div>`;
+  }
+
   function memberCommandMarkup(id) {
     const a = agents.get(id);
     if (!a) return '';
     const status = agentStatus(a);
     const workDisabled = a.state === 'seated_work';
-    const meetingDisabled = a.state === 'seated_meeting';
+    const meetingDisabled = a.state === 'seated_meeting' || !preferredMeetingSeat(a);
     const teaDisabled = a.state === 'standing' && a.activity === 'tea' && !a.path;
     const standDisabled = !(a.state === 'seated_work' || a.state === 'seated_meeting');
     const stopDisabled = a.state !== 'walking';
@@ -972,12 +1653,13 @@
         <span class="card-section-label">指挥</span>
         <p class="command-status">现在：${status}</p>
         <div class="command-actions">
-          <button type="button" class="command-btn" data-action="command" data-command="meeting" ${dis(meetingDisabled)}>去开会 · 坐下</button>
-          <button type="button" class="command-btn" data-action="command" data-command="work" ${dis(workDisabled)}>回工位 · 坐下</button>
-          <button type="button" class="command-btn" data-action="command" data-command="tea" ${dis(teaDisabled)}>去茶歇</button>
-          <button type="button" class="command-btn" data-action="command" data-command="stand" ${dis(standDisabled)}>起身</button>
-          <button type="button" class="command-btn is-wide" data-action="command" data-command="free">自由走位（点地面）</button>
-          <button type="button" class="command-btn is-quiet is-wide" data-action="command" data-command="stop" ${dis(stopDisabled)}>停步</button>
+          <button type="button" class="command-btn" data-action="command" data-command="meeting" title="快捷键 M" ${dis(meetingDisabled)}>去开会 · 坐下</button>
+          <button type="button" class="command-btn" data-action="command" data-command="work" title="快捷键 W" ${dis(workDisabled)}>回工位 · 坐下</button>
+          <button type="button" class="command-btn" data-action="command" data-command="tea" title="快捷键 T" ${dis(teaDisabled)}>去茶歇</button>
+          <button type="button" class="command-btn" data-action="command" data-command="stand" title="快捷键 S" ${dis(standDisabled)}>起身</button>
+          <button type="button" class="command-btn is-wide" data-action="command" data-command="free" title="快捷键 F">自由走位（点地面）</button>
+          <button type="button" class="command-btn" data-action="follow" title="快捷键 C">跟随镜头</button>
+          <button type="button" class="command-btn is-quiet" data-action="command" data-command="stop" title="快捷键 X" ${dis(stopDisabled)}>停步</button>
         </div>
       </div>`;
   }
@@ -1002,6 +1684,7 @@
       </dl>
       <p class="card-note">${m.note}。</p>
       ${memberCommandMarkup(m.id)}
+      ${seatPickerMarkup(m.id)}
       <div class="card-links">
         <button type="button" class="card-link" data-action="zone" data-id="${m.zone}">查看所在区域 <span aria-hidden="true">↗</span></button>
       </div>`;
@@ -1043,6 +1726,45 @@
       </div>`;
   }
 
+  function renderTeamCard() {
+    panel.style.setProperty('--accent', '#B45F3C');
+    panel.innerHTML = `
+      <button type="button" class="card-close" data-action="close" aria-label="关闭全员指挥卡">×</button>
+      <span class="card-kicker">TEAM · DIRECTOR</span>
+      <h3 class="card-title">全员指挥</h3>
+      <p class="card-hint">一次给五个人下同一个指令</p>
+      <p class="card-body">全员开会时会自动分配会议室剩余座位；已经入座的人会保持不动。光线为 Blender 离线渲染，可在下方切换时段。打开此卡片时办公室会暂时停留，发出指令后继续。</p>
+      <div class="command-block">
+        <span class="card-section-label">全员动作</span>
+        <div class="command-actions">
+          <button type="button" class="command-btn" data-action="team-command" data-command="meeting">全员开会</button>
+          <button type="button" class="command-btn" data-action="team-command" data-command="tea">全员茶歇</button>
+          <button type="button" class="command-btn" data-action="team-command" data-command="work">全员回工位</button>
+          <button type="button" class="command-btn" data-action="team-command" data-command="stop">全员停步</button>
+        </div>
+      </div>
+      <div class="lighting-block">
+        <span class="card-section-label">光线 · 离线渲染</span>
+        <div class="light-row">
+          ${V.lighting ? Object.keys(V.lighting.modes).map((key) => {
+            const m = V.lighting.modes[key];
+            return `<button type="button" class="light-btn ${key === lightingMode ? 'is-on' : ''}" data-action="lighting" data-mode="${key}" aria-pressed="${key === lightingMode ? 'true' : 'false'}" title="${m.label}光线"><span class="light-swatch light-swatch-${key}" aria-hidden="true"></span><span>${m.label}</span></button>`;
+          }).join('') : ''}
+        </div>
+      </div>
+      <div class="settings-block">
+        <span class="card-section-label">显示与声音</span>
+        <div class="command-actions">
+          <button type="button" class="command-btn ${sim.routesVisible ? 'is-on' : ''}" data-action="toggle-setting" data-setting="routes" title="快捷键 R" aria-pressed="${sim.routesVisible ? 'true' : 'false'}">显示行走路线</button>
+          <button type="button" class="command-btn ${audio.enabled ? 'is-on' : ''}" data-action="toggle-setting" data-setting="sound" title="合成的房间底噪与脚步，默认关闭" aria-pressed="${audio.enabled ? 'true' : 'false'}">环境声</button>
+        </div>
+      </div>
+      <p class="shortcut-note">数字键 1–5 选人 · M 开会 · T 茶歇 · W 回工位 · S 起身 · F 自由走位 · X 停步 · C 跟随 · R 路线 · L 切换光线</p>
+      <div class="card-links">
+        <button type="button" class="card-link" data-action="overview">回到全景 <span aria-hidden="true">↖</span></button>
+      </div>`;
+  }
+
   /* ------------------------------------------------------------ panel */
   function openPanelCard() {
     const active = document.activeElement;
@@ -1077,7 +1799,7 @@
 
   function updateActiveUI() {
     $$('.pin', pinLayer).forEach((b) => {
-      const active = state.type === 'member' && b.dataset.member === state.id;
+      const active = state.selectedId === b.dataset.member;
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
@@ -1086,6 +1808,15 @@
       b.classList.toggle('is-active', active);
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
+    memberChips.forEach((b, id) => {
+      const active = state.selectedId === id;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    if (teamChip) {
+      teamChip.classList.toggle('is-active', state.type === 'team');
+      teamChip.setAttribute('aria-pressed', state.type === 'team' ? 'true' : 'false');
+    }
     $$('.zone-group', hotspots).forEach((g) => {
       g.classList.toggle('is-active', state.type === 'zone' && g.dataset.zone === state.id);
     });
@@ -1113,6 +1844,7 @@
     scene.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
     scene.style.setProperty('--pin-inv', String(1 / scale));
     currentScale = scale;
+    camTx = tx; camTy = ty;
     if (!animate) {
       void scene.offsetWidth;
       scene.style.transition = '';
@@ -1152,13 +1884,95 @@
       applyFocus(memberFocusTarget(memberById.get(state.id)), animate);
     } else if (state.type === 'zone') {
       applyFocus(zoneById.get(state.id).view, animate);
+    } else if (state.type === 'team') {
+      applyOverview(animate);
     }
+  }
+
+  function readSceneTransform() {
+    try {
+      const m = new DOMMatrixReadOnly(getComputedStyle(scene).transform);
+      const s = m.a || 1;
+      return { tx: m.e, ty: m.f, scale: s };
+    } catch (err) {
+      return { tx: camTx, ty: camTy, scale: currentScale };
+    }
+  }
+
+  function followDesired(id) {
+    const m = memberById.get(id);
+    const pin = pinEls.get(id);
+    if (!m || !pin) return null;
+    const u = parseFloat(pin.style.getPropertyValue('--u'));
+    const v = parseFloat(pin.style.getPropertyValue('--v'));
+    const vw = window.innerWidth; const vh = window.innerHeight;
+    const narrow = vw <= 820;
+    const cx = vw * 0.5;
+    const cy = vh * (narrow ? 0.36 : 0.49);
+    const scale = narrow ? 1.7 : 1.9;
+    if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
+    return {
+      tx: cx - scale * u * metrics.W,
+      ty: cy - scale * (v + 0.045) * metrics.H,
+      scale,
+    };
+  }
+
+  function updateFollowCamera(dt) {
+    if (!state.followId) return;
+    const cur = followState || { tx: camTx, ty: camTy, scale: currentScale };
+    const target = followDesired(state.followId);
+    if (!target) return;
+    const k = dt <= 0 ? 1 : 1 - Math.exp(-dt * 4.8);
+    followState = {
+      tx: lerp(cur.tx, target.tx, k),
+      ty: lerp(cur.ty, target.ty, k),
+      scale: lerp(cur.scale, target.scale, k),
+    };
+    scene.style.transition = 'none';
+    scene.style.transform = `translate(${followState.tx}px, ${followState.ty}px) scale(${followState.scale})`;
+    scene.style.setProperty('--pin-inv', String(1 / followState.scale));
+    currentScale = followState.scale;
+    camTx = followState.tx; camTy = followState.ty;
+  }
+
+  function startFollow(id) {
+    const m = memberById.get(id);
+    if (!m) return;
+    cancelTargeting();
+    state.selectedId = id;
+    const cardWasOpen = state.cardOpen;
+    if (cardWasOpen) {
+      state.cardOpen = false;
+      closePanelCard();
+    }
+    state.type = 'overview';
+    state.id = 'overview';
+    state.followId = id;
+    followState = readSceneTransform();
+    body.classList.add('is-following');
+    updateActiveUI();
+    hideHint();
+    showHint(`跟随 ${m.name} · Esc 退出 · 点人物可切换`, 0);
+    updateFollowCamera(0.016);
+  }
+
+  function cancelFollow() {
+    if (!state.followId) return false;
+    state.followId = null;
+    followState = null;
+    body.classList.remove('is-following');
+    scene.style.transition = '';
+    void scene.offsetWidth;
+    return true;
   }
 
   function cancelTargeting() {
     if (!targeting) return false;
     targeting = null;
+    targetPreview = null;
     body.classList.remove('is-targeting');
+    renderRoutes();
     return true;
   }
 
@@ -1166,8 +1980,12 @@
     const m = memberById.get(id);
     if (!m) return;
     targeting = { id };
+    targetPreview = null;
+    state.selectedId = id;
+    updateActiveUI();
     body.classList.add('is-targeting');
     showHint(`点地面，让 ${m.name} 走过去 · Esc 取消`, 0);
+    renderRoutes();
   }
 
   function showHint(text, ttl = 0) {
@@ -1187,9 +2005,11 @@
   function selectMember(id) {
     const m = memberById.get(id);
     if (!m) return;
+    cancelFollow();
     cancelTargeting();
     state.type = 'member';
     state.id = id;
+    state.selectedId = id;
     renderMemberCard(m);
     openPanelCard();
     updateActiveUI();
@@ -1200,7 +2020,9 @@
     const z = zoneById.get(id);
     if (!z) return;
     if (id === 'overview') { selectOverview(); return; }
+    cancelFollow();
     cancelTargeting();
+    state.selectedId = null;
     state.type = 'zone';
     state.id = id;
     renderZoneCard(z);
@@ -1209,8 +2031,47 @@
     applyFocus(z.view, true);
   }
 
-  function selectOverview() {
+  function runGroupCommand(action) {
+    if (action === 'meeting') {
+      const pending = [];
+      for (const a of agents.values()) {
+        if (a.reservedSeatUid) continue;
+        if (a.seat && a.seat.kind === 'meeting') continue;
+        const seat = preferredMeetingSeat(a);
+        if (!seat) continue;
+        // Reserve immediately so later assignments in this same batch cannot
+        // choose the same chair.  requestCommand() accepts self-reserved seats.
+        a.reservedSeatUid = seat.uid;
+        pending.push([a.id, seat]);
+      }
+      if (!pending.length) {
+        showHint('会议室已经没有空位了', 2600);
+      }
+      for (const [id, seat] of pending) {
+        requestCommand(id, 'meetingSeat', { seatUid: seat.uid });
+      }
+    } else if (action === 'tea' || action === 'work' || action === 'stop' || action === 'stand') {
+      for (const a of agents.values()) requestCommand(a.id, action);
+    }
+    resetOverview(false);
+  }
+
+  function selectTeam() {
     cancelTargeting();
+    cancelFollow();
+    state.selectedId = null;
+    state.type = 'team';
+    state.id = 'team';
+    renderTeamCard();
+    openPanelCard();
+    updateActiveUI();
+    applyOverview(true);
+  }
+
+  function selectOverview() {
+    cancelFollow();
+    cancelTargeting();
+    state.selectedId = null;
     state.type = 'overview';
     state.id = 'overview';
     renderOverviewCard(zoneById.get('overview'));
@@ -1219,8 +2080,10 @@
     applyOverview(true);
   }
 
-  function resetOverview() {
+  function resetOverview(keepSelection = false) {
+    cancelFollow();
     cancelTargeting();
+    if (!keepSelection) state.selectedId = null;
     state.type = 'overview';
     state.id = 'overview';
     state.cardOpen = false;
@@ -1272,16 +2135,64 @@
   });
 
   /* ------------------------------------------------------------ commands / targeting */
-  function commandFromCard(action) {
+  function commandFromCard(action, options = {}) {
     const id = state.id;
     if (!id) return;
     if (action === 'free') {
-      resetOverview();
+      resetOverview(true);
       beginTargeting(id);
       return;
     }
-    requestCommand(id, action);
-    resetOverview();
+    requestCommand(id, action, options);
+    resetOverview(true);
+  }
+
+  function applyMemberAction(id, action, options = {}) {
+    if (!id) return false;
+    if (action === 'follow') {
+      if (state.followId === id) {
+        cancelFollow();
+        hideHint();
+        applyOverview(true);
+        updateActiveUI();
+      } else {
+        startFollow(id);
+      }
+      return true;
+    }
+    if (action === 'free') {
+      if (state.cardOpen) resetOverview(true);
+      if (state.followId) { cancelFollow(); hideHint(); applyOverview(true); updateActiveUI(); }
+      beginTargeting(id);
+      return true;
+    }
+    const ok = requestCommand(id, action, options);
+    if (state.cardOpen && state.type === 'member') resetOverview(true);
+    return ok;
+  }
+
+  function updateTargetPreview(event) {
+    if (!targeting) return;
+    const rect = scene.getBoundingClientRect();
+    const u = (event.clientX - rect.left) / rect.width;
+    const v = (event.clientY - rect.top) / rect.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) { targetPreview = null; renderRoutes(); return; }
+    const floor = screenToFloor(u, v);
+    const cell = floor ? nearestFreeCell(floor.x, floor.y, 30) : null;
+    if (!floor || !cell) { targetPreview = null; renderRoutes(); return; }
+    const center = cellCenter(cell.i, cell.j);
+    const a = agents.get(targeting.id);
+    const m = memberById.get(targeting.id);
+    const start = a ? { x: a.pos.x, y: a.pos.y, z: a.pos.z } : null;
+    const target = { x: center.x, y: center.y, z: floorZ(center.x) };
+    const path = start ? findPath(start, target) : null;
+    targetPreview = {
+      id: targeting.id,
+      color: m ? m.color : '#b45f3c',
+      target,
+      path,
+    };
+    renderRoutes();
   }
 
   function handleTargetClick(event) {
@@ -1320,6 +2231,30 @@
       commandFromCard(actionEl.dataset.command);
       return;
     }
+    if (action === 'seat') {
+      commandFromCard('meetingSeat', { seatUid: actionEl.dataset.seat });
+      return;
+    }
+    if (action === 'team-command') {
+      runGroupCommand(actionEl.dataset.command);
+      return;
+    }
+    if (action === 'follow') {
+      startFollow(state.id);
+      return;
+    }
+    if (action === 'lighting') {
+      setLightingMode(actionEl.dataset.mode);
+      return;
+    }
+    if (action === 'toggle-setting') {
+      const key = actionEl.dataset.setting;
+      if (key === 'routes') sim.routesVisible = !sim.routesVisible;
+      if (key === 'sound') setAmbientSound(!audio.enabled);
+      renderRoutes();
+      if (state.cardOpen && state.type === 'team') renderTeamCard();
+      return;
+    }
     if (action === 'close') resetOverview();
     else if (action === 'overview') selectOverview();
     else if (action === 'member') selectMember(actionEl.dataset.id);
@@ -1333,6 +2268,17 @@
       return;
     }
     if (state.cardOpen) resetOverview();
+    else if (state.followId) { cancelFollow(); hideHint(); applyOverview(true); updateActiveUI(); }
+  });
+
+  viewport.addEventListener('pointermove', (event) => {
+    if (!targeting) return;
+    updateTargetPreview(event);
+  });
+  viewport.addEventListener('pointerleave', () => {
+    if (!targeting) return;
+    targetPreview = null;
+    renderRoutes();
   });
 
   brand.addEventListener('click', (event) => {
@@ -1343,8 +2289,49 @@
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       if (targeting) { cancelTargeting(); hideHint(); return; }
+      if (state.followId) {
+        cancelFollow(); hideHint(); applyOverview(true); updateActiveUI(); return;
+      }
       if (state.cardOpen) resetOverview();
+      else if (state.selectedId) {
+        state.selectedId = null;
+        updateActiveUI();
+        hideHint();
+      }
       hideZoneTip();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const who = agents.get(state.cardOpen && state.type === 'member' ? state.id : state.selectedId);
+    // numbers select a member and open his card
+    const digit = Number(event.key);
+    if (Number.isInteger(digit) && digit >= 1 && digit <= C.members.length) {
+      event.preventDefault();
+      selectMember(C.members[digit - 1].id);
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === 'r') {
+      event.preventDefault();
+      sim.routesVisible = !sim.routesVisible;
+      renderRoutes();
+      if (state.cardOpen && state.type === 'team') renderTeamCard();
+      return;
+    }
+    if (key === 'l' && V.lighting) {
+      event.preventDefault();
+      const keys = Object.keys(V.lighting.modes);
+      const i = keys.indexOf(lightingMode);
+      setLightingMode(keys[(i + 1) % keys.length]);
+      return;
+    }
+    if (!who) return;
+    if (targeting) return;
+    if (state.cardOpen && state.type !== 'member') return;
+    const map = { m: 'meeting', t: 'tea', w: 'work', s: 'stand', x: 'stop', f: 'free', c: 'follow' };
+    if (map[key]) {
+      event.preventDefault();
+      applyMemberAction(who.id, map[key]);
     }
   });
 
@@ -1352,12 +2339,15 @@
     if (resizeRaf) cancelAnimationFrame(resizeRaf);
     resizeRaf = requestAnimationFrame(() => {
       measure();
-      applyCurrentView(false);
+      if (state.followId) { followState = { tx: camTx, ty: camTy, scale: currentScale }; updateFollowCamera(0.016); }
+      else applyCurrentView(false);
     });
   });
 
   /* ------------------------------------------------------------ boot */
   initAgents();
+  buildSteamLayer();
+  updateLightingLabel();
   measure();
   applyOverview(false);
   renderAll();
@@ -1365,6 +2355,8 @@
     agents, doors, requestCommand,
     project, screenToFloor, findPath,
     look: (id) => agents.get(id),
+    lighting: { get mode() { return lightingMode; }, set: setLightingMode, preload: preloadLightingMode },
+    audio: { get enabled() { return audio.enabled; } },
   };
   requestAnimationFrame(tick);
   const assetsReady = preloadAll();
@@ -1379,7 +2371,7 @@
       requestAnimationFrame(() => {
         body.classList.add('is-ready');
         loader.classList.add('is-done');
-        window.setTimeout(() => loader.setAttribute('aria-hidden', 'true'), 1000);
+        window.setTimeout(() => { if (!lightingOverlayOpen) loader.setAttribute('aria-hidden', 'true'); }, 1000);
         hintTimer = window.setTimeout(() => hideHint(), 16000);
       });
     });

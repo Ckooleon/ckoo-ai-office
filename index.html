@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#e5ad94">
-  <title>CKOO AI OFFICE · 可指挥的微缩办公室</title>
-  <meta name="description" content="CKOO AI OFFICE 第一阶段可指挥版：点击成员发指令，五位成员会寻路避让、通过可开合的玻璃门、在工位与会议椅上坐下/起身、去茶水区休息；保留 Blender / Cycles 光影质感。">
+  <title>CKOO AI OFFICE · 可指挥的微缩办公室 v4.3</title>
+  <meta name="description" content="CKOO AI OFFICE v4.3：点击人物或名册即可指挥，五位成员会寻路避让、通过可开合玻璃门、在工位与任意会议椅坐下/起身、自由选座；支持全员调度、跟随镜头、路线预览、会议侧门与 Blender / Cycles 光影质感。">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="preload" as="image" href="assets/v4/v4-base.webp" imagesrcset="assets/v4/v4-base-1600.webp 1600w, assets/v4/v4-base.webp 3200w" imagesizes="100vw" fetchpriority="high">
+  <link rel="preload" as="image" href="assets/v43/v43-base.webp" imagesrcset="assets/v43/v43-base-1600.webp 1600w, assets/v43/v43-base.webp 3200w" imagesizes="100vw" fetchpriority="high">
   <link rel="stylesheet" href="assets/fonts/fonts.css">
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=8">
   <noscript><style>
     #loader { display: none; }
     .ui { display: none !important; }
@@ -36,7 +36,7 @@
     <div class="scene-viewport" id="sceneViewport">
       <div class="scene" id="scene">
         <img class="scene-plate" id="v4Base" alt="暖色微缩办公室的可指挥空场景：门厅、会议桌、茶水和工位区域清晰可见。"
-             src="assets/v4/v4-base.webp" srcset="assets/v4/v4-base-1600.webp 1600w, assets/v4/v4-base.webp 3200w" sizes="100vw"
+             src="assets/v43/v43-base.webp" srcset="assets/v43/v43-base-1600.webp 1600w, assets/v43/v43-base.webp 3200w" sizes="100vw"
              width="3200" height="1800" draggable="false" decoding="async" fetchpriority="high">
         <img class="scene-plate scene-fallback" id="fallbackHero" alt="五位成员坐在办公室各自工位上的 v4 全景，会议室中央有一扇玻璃滑动门。"
              src="assets/v4/v4-fallback.webp" srcset="assets/v4/v4-fallback-1600.webp 1600w, assets/v4/v4-fallback.webp 3200w" sizes="100vw"
@@ -60,13 +60,13 @@
           <p class="tagline">一间有光、有温度、会工作的办公室。</p>
         </div>
         <div class="meta">
-          <span class="meta-kicker">LIVING OFFICE · DIRECTABLE EDITION</span>
-          <span class="meta-facts">可指挥<i></i>5 位成员<i></i>6 个功能区</span>
+          <span class="meta-kicker">LIVING OFFICE · DIRECTABLE EDITION · v4.3<span id="lightModeLabel"></span></span>
+          <span class="meta-facts">可指挥<i></i>自由选座<i></i>5 位成员<i></i>6 个功能区</span>
         </div>
       </header>
 
       <div class="credit" aria-hidden="true">BLENDER / CYCLES <i>·</i> 2026</div>
-      <div class="hint" id="hint" role="status">点人物打开人物卡，可以指挥他们走动、开会、坐下 · 点区域可查看空间</div>
+      <div class="hint" id="hint" role="status">点人物或下方头像选人，可开会、茶歇、自由坐席、跟随镜头 · 点区域可查看空间</div>
 
       <nav class="dock" id="dock" aria-label="空间导航"></nav>
 
@@ -84,6 +84,7 @@
 
   <script src="data.js?v=4"></script>
   <script src="data-v4.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="data-v43.js?v=4"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
