@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e5ad94">
+  <title>CKOO AI OFFICE · 一间有光、有温度、会工作的办公室</title>
+  <meta name="description" content="CKOO AI OFFICE 第一阶段视觉场景：一间暖色微缩办公室，5 位成员、6 个功能区与 6+1 个工位。">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" as="image" href="assets/hero.webp" imagesrcset="assets/hero-1600.webp 1600w, assets/hero.webp 3200w" imagesizes="100vw" fetchpriority="high">
+  <link rel="stylesheet" href="assets/fonts/fonts.css">
+  <link rel="stylesheet" href="styles.css">
+  <noscript><style>
+    #loader { display: none; }
+    .ui { display: none !important; }
+    .scene-image { opacity: 1 !important; }
+  </style></noscript>
+</head>
+<body>
+  <div class="loader" id="loader">
+    <div class="loader-lockup">
+      <span class="loader-mark">CKOO</span>
+      <span class="loader-sub">AI OFFICE · VISUAL STUDY</span>
+      <span class="loader-rule"></span>
+      <span class="loader-caption">正在布置光线</span>
+    </div>
+  </div>
+
+  <div class="ambient" aria-hidden="true"></div>
+
+  <main class="experience" id="experience">
+    <h1 class="sr-only">CKOO AI OFFICE 第一阶段：一间有光、有温度、会工作的微缩办公室</h1>
+
+    <div class="scene-viewport" id="sceneViewport">
+      <div class="scene" id="scene">
+        <img class="scene-image" id="heroImage" alt="暖色微缩办公室俯视图：白色展墙与砖墙大窗之间，分布着 GPT 独立办公室、公共工作区、会议室、客厅、茶水区和情报区，五位成员坐在各自的工位上。"
+             src="assets/hero.webp" srcset="assets/hero-1600.webp 1600w, assets/hero.webp 3200w" sizes="100vw"
+             width="3200" height="1800" draggable="false" decoding="async" fetchpriority="high">
+        <svg class="hotspots" id="hotspots" viewBox="0 0 16 9" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="pins" id="pins"></div>
+      </div>
+    </div>
+
+    <div class="ui" id="ui">
+      <div class="scrim scrim-top" aria-hidden="true"></div>
+      <div class="scrim scrim-bottom" aria-hidden="true"></div>
+
+      <header class="topbar" aria-label="页头">
+        <div class="brand-block">
+          <a class="brand" id="brandHome" href="#overview" aria-label="CKOO AI OFFICE，回到全景">
+            <span class="brand-mark">CKOO</span>
+            <span class="brand-sub">AI OFFICE <i>—</i> PHASE 01</span>
+          </a>
+          <p class="tagline">一间有光、有温度、会工作的办公室。</p>
+        </div>
+        <div class="meta">
+          <span class="meta-kicker">SCENE STUDY · VISUAL EDITION</span>
+          <span class="meta-facts">5 位成员<i></i>6 个功能区<i></i>6+1 工位</span>
+        </div>
+      </header>
+
+      <div class="credit" aria-hidden="true">BLENDER / CYCLES <i>·</i> 2026</div>
+      <div class="hint" id="hint" role="status">点击人物或区域，走近一点看</div>
+
+      <nav class="dock" id="dock" aria-label="空间导航"></nav>
+
+      <aside class="info-panel" id="infoPanel" aria-live="polite" aria-label="详细信息"></aside>
+
+      <div class="zone-tip" id="zoneTip" role="status"></div>
+      <div class="frame" aria-hidden="true"></div>
+      <div class="grain" aria-hidden="true"></div>
+    </div>
+
+    <noscript>
+      <div class="noscript">请启用 JavaScript，以浏览可点击的办公室。</div>
+    </noscript>
+  </main>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
