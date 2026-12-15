@@ -751,3 +751,13 @@ body.has-card .steam-wisp { animation-play-state: paused; }
 @media (max-width: 560px) {
   .hint { max-width: calc(100vw - 34px); white-space: normal; text-align: center; line-height: 1.55; border-radius: 14px; }
 }
+
+/* ------------------------------------------------------------------ v4.4 depth compositor */
+.actor-depth-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  display: none; z-index: 6000; pointer-events: none;
+}
+.actor-depth-canvas.is-active { display: block; }
+body.is-depth-active #actors,
+body.is-depth-active #scene .scene-layer { display: none !important; }
+body.is-depth-active .steam-layer { z-index: 7000; }

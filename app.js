@@ -11,6 +11,17 @@
   const DEPTH = V.depth || { baseY: -3.96, baseZ: 2420, slope: 64.5, far: 2000, near: 2300, table: 2200, boss: 2200 };
   function depthZ(y) { return DEPTH.baseZ + Math.round((DEPTH.baseY - y) * DEPTH.slope); }
 
+  const MOTION = V.motion || {};
+  const BASE_SEP = MOTION.separation || 0.62;
+  const MIN_SEP = MOTION.minSeparation || Math.max(0.5, BASE_SEP - 0.08);
+  const DYN_CLEAR = MOTION.dynamicClearance || Math.max(0.5, BASE_SEP - 0.02);
+  const REPLAN_AFTER = MOTION.dynamicReplanAfter || 0.75;
+  const REPLAN_COOLDOWN = MOTION.dynamicReplanCooldown || 1.25;
+  const SEATED_SEP = MOTION.seatedPassClearance || 0.45;
+  function isSeatedForPass(a) {
+    return a && (a.state === 'seated_work' || a.state === 'seated_meeting');
+  }
+
   const body = document.body;
   const loader = $('#loader');
   const scene = $('#scene');
@@ -25,6 +36,9 @@
   const zoneTip = $('#zoneTip');
   const brand = $('#brandHome');
 
+  let depthRenderer = null;      // v4.4 unified depth compositor
+  let depthActivation = null;
+
   const memberById = new Map(C.members.map((m) => [m.id, m]));
   const zoneById = new Map(C.zones.map((z) => [z.id, z]));
   const defaultHint = hint ? hint.textContent : '';
@@ -32,6 +46,7 @@
   // -------- team-wide meeting seats ---------------------------------------
   const CHAIR_LABELS = { chair0: '近左', chair2: '近右', chair3: '远左', chair4: '远中', chair5: '远右' };
   const CHAIR_ORDER = ['chair0', 'chair2', 'chair3', 'chair4', 'chair5'];
+  let groupMeetingQueue = null;
   const meetingSeats = [];
   const meetingSeatByUid = new Map();
   const ownMeetingSeatUid = new Map();
@@ -466,7 +481,7 @@
     return top;
   }
 
-  function astar(start, goal) {
+  function astar(start, goal, extraBlocked) {
     const si = start.i; const sj = start.j; const gi = goal.i; const gj = goal.j;
     if (!freeCell(si, sj) || !freeCell(gi, gj)) return null;
     const total = navCols * navRowsCount;
@@ -493,6 +508,7 @@
           if (di && dj && (!freeCell(ci + di, cj) || !freeCell(ci, cj + dj))) continue;
           const nIdx = nj * navCols + ni;
           if (closed[nIdx]) continue;
+          if (extraBlocked && nIdx !== startIdx && nIdx !== goalIdx && extraBlocked(ni, nj)) continue;
           const step = (di && dj) ? Math.SQRT2 : 1;
           const ng = cg + step;
           if (ng >= gScore[nIdx]) continue;
@@ -542,6 +558,55 @@
     const cells = astar(s, g);
     if (!cells) return null;
     return worldFromCells(cells, startPos, target);
+  }
+
+  function targetGoal(a) {
+    if (!a.target) return null;
+    if (a.target.type === 'seat') {
+      const ap = a.target.seat.approach;
+      return { x: ap[0], y: ap[1], z: ap[2] == null ? floorZ(ap[0]) : ap[2] };
+    }
+    const pos = a.target.pos;
+    return { x: pos[0], y: pos[1], z: pos[2] == null ? floorZ(pos[0]) : pos[2] };
+  }
+
+  // Around-the-crowd route used only when normal local steering has made no
+  // progress for a while.  Other agents get a slightly larger clearance than
+  // the normal personal space, and A* is allowed to start/end on their cells.
+  function replanAround(a) {
+    if (!a.target || a.state !== 'walking') return false;
+    if (sim.time - (a._lastReplan || -100) < REPLAN_COOLDOWN) return false;
+    a._lastReplan = sim.time;
+    const goal = targetGoal(a);
+    if (!goal) return false;
+    const s = nearestFreeCell(a.pos.x, a.pos.y, 20);
+    const g = nearestFreeCell(goal.x, goal.y, 24);
+    if (!s || !g) return false;
+    const others = [];
+    for (const b of agents.values()) {
+      if (b !== a) others.push({ x: b.pos.x, y: b.pos.y, seated: isSeatedForPass(b) });
+    }
+    const extraBlocked = (i, j) => {
+      const cx = navX0 + (i + 0.5) * navCell;
+      const cy = navY0 + (j + 0.5) * navCell;
+      for (const b of others) {
+        const clearance = b.seated ? SEATED_SEP : DYN_CLEAR;
+        if (dist2(cx, cy, b.x, b.y) < clearance) return true;
+      }
+      return false;
+    };
+    const cells = astar(s, g, extraBlocked);
+    if (!cells) return false;
+    const path = worldFromCells(cells, { x: a.pos.x, y: a.pos.y, z: a.pos.z }, goal);
+    if (!path || path.length < 2) return false;
+    a.path = path;
+    a.pathIndex = 1;
+    a.routeDoors = pathDoors(path);
+    a._progressStall = 0;
+    a._steerTarget = null;
+    a._steerDist = null;
+    a._steerBest = null;
+    return true;
   }
 
   /* ------------------------------------------------------------ doors */
@@ -752,6 +817,22 @@
         transOpacity = inFade * (1 - outFade);
       }
     }
+    const standFrame = a.state === 'walking' && a._moving ? 1 + (Math.floor((sim.time * 8 + a.phase) % 4)) : 0;
+    if (depthRenderer) {
+      const layers = [
+        { kind: 'stand', url: walkUrl(a.id, a.yaw), cell: standFrame, cells: V.actor.frames || 5, opacity: standOpacity },
+        { kind: 'sit', url: sitUrl(a.id, a.yaw), cell: 0, cells: 1, opacity: sitOpacity },
+      ];
+      if (tr) layers.push({ kind: 'transition', url: transUrl(a.id, a.yaw), cell: transFrame, cells: N, opacity: transOpacity });
+      a._glFrame = {
+        id: a.id,
+        pos: [a.pos.x, a.pos.y, a.pos.z],
+        root: { u: root.u, v: root.v },
+        layers,
+      };
+    } else {
+      a._glFrame = null;
+    }
     [stand, sit, trans].forEach((el) => {
       if (!el) return;
       el.style.setProperty('--u', String(root.u));
@@ -761,10 +842,9 @@
     if (stand) {
       stand.style.opacity = String(standOpacity);
       setStandImage(a, a.yaw);
-      const frame = a.state === 'walking' && a._moving ? 1 + (Math.floor((sim.time * 8 + a.phase) % 4)) : 0;
-      if (a._lastFrame !== frame) {
-        stand.style.backgroundPosition = `${frame * 25}% 0%`;
-        a._lastFrame = frame;
+      if (a._lastFrame !== standFrame) {
+        stand.style.backgroundPosition = `${standFrame * 25}% 0%`;
+        a._lastFrame = standFrame;
       }
     }
     if (sit) {
@@ -871,6 +951,27 @@
         d._frame = f;
       }
     });
+    if (depthRenderer && depthRenderer.active) {
+      const def = modeDef(lightingMode);
+      const glDoors = [];
+      doors.forEach((d) => {
+        const asset = V.assets.doors[d.id];
+        if (!asset) return;
+        const src = (def && def.doors && def.doors[d.id]) || asset.src;
+        glDoors.push({
+          id: d.id,
+          src,
+          rect: asset.rect,
+          cells: asset.cells || 5,
+          cell: Math.round(d.progress * 4),
+          pos: [d.center.x, d.center.y, 0],
+        });
+      });
+      depthRenderer.render({
+        actors: Array.from(agents.values()).map((a) => a._glFrame).filter(Boolean),
+        doors: glDoors,
+      });
+    }
     renderRoutes();
   }
 
@@ -894,6 +995,7 @@
         _steerTarget: null,
         _steerDist: null,
         _steerBest: null,
+        _lastReplan: -100,
         path: null,
         pathIndex: 0,
         routeDoors: new Set(),
@@ -907,7 +1009,8 @@
         _standYaw: null,
         _sitYaw: null,
         _lastFrame: -1,
-        sep: 0.31,
+        _glYawPrefetch: null,
+        sep: BASE_SEP,
         blocked: 0,
       };
       agents.set(m.id, a);
@@ -934,6 +1037,7 @@
     }
     const path = findPath(a.pos, goal);
     if (!path) return false;
+    if (targetSeat) glPrefetchSeat(a, targetSeat);
     if (path.length <= 1) {
       a.path = path; a.pathIndex = 1;
       finishWalking(a, target);
@@ -946,6 +1050,7 @@
     a._steerTarget = null;
     a._steerDist = null;
     a._steerBest = null;
+    a._lastReplan = -100;
     a.target = target;
     a.targetAction = targetAction;
     a.targetSeat = targetSeat;
@@ -959,6 +1064,7 @@
   }
 
   function startSit(a, seat) {
+    glPrefetchSeat(a, seat);
     a.transition = {
       type: 'sit',
       t: 0,
@@ -985,6 +1091,7 @@
   function startStandUp(a) {
     const seat = a.seat;
     if (!seat) return false;
+    glPrefetchSeat(a, seat);
     a.transition = {
       type: 'stand',
       t: 0,
@@ -1009,6 +1116,9 @@
   function requestCommand(id, action, options = {}) {
     const a = agents.get(id);
     if (!a) return false;
+    // A direct human command supersedes a staged group-seating queue.  The
+    // dispatcher itself marks its calls so they do not cancel the queue.
+    if (!options._fromGroup) cancelGroupMeetingQueue();
 
     if (action === 'stop') {
       if (a.state !== 'walking') return false;
@@ -1163,6 +1273,9 @@
       if (a.target) finishWalking(a, a.target);
       return;
     }
+    // Persistent micro-stall: stop trying to squeeze through the same knot and
+    // plan around the colleagues instead.  This replaces the old 0.15 m pass.
+    if (a._progressStall > REPLAN_AFTER) replanAround(a);
     const target = a.path[a.pathIndex];
     const step = 1.35 * dt;
     // Detect "moving but not progressing" jitter (e.g. a colleague standing
@@ -1184,10 +1297,8 @@
     a._steerTarget = { x: target.x, y: target.y };
     a._steerDist = dToWaypoint;
     // Real progress is measured against the best distance seen for this
-    // waypoint, not the previous frame, otherwise a 1 cm left/right jitter
-    // resets the timer forever.  A persistent knot gets a controlled closer
-    // pass (0.15 m); the normal crowd fallback below remains 0.18–0.30 m.
-    if (a._progressStall > 0.8) a.sep = Math.min(a.sep, 0.15);
+    // waypoint, not the previous frame; this is used above to trigger a
+    // dynamic plan-around route rather than forcing a ghost pass.
     let desired = Math.atan2(target.y - a.pos.y, target.x - a.pos.x);
     const baseX = a.pos.x; const baseY = a.pos.y;
     // Wide side/back steps matter in open tea/desk areas: when someone is
@@ -1206,7 +1317,8 @@
         let blocked = false;
         for (const b of agents.values()) {
           if (b === a) continue;
-          const separation = Math.min(a.sep, b.sep || 0.31);
+          let separation = Math.min(a.sep, b.sep || BASE_SEP);
+          if (isSeatedForPass(b)) separation = Math.min(separation, SEATED_SEP);
           if (dist2(nx, ny, b.pos.x, b.pos.y) < separation) { blocked = true; break; }
         }
         if (blocked) continue;
@@ -1227,24 +1339,26 @@
     if (!chosen) {
       a._moving = false;
       a.blocked += dt;
-      // Crowded destinations can form a temporary knot.  After a short wait,
-      // relax the desired personal space (never below 0.19 m) so one of the
-      // walkers can step aside / through and the group resolves itself.
-      const relax = Math.max(0, a.blocked - 0.3) * 0.16;
-      a.sep = Math.max(0.30, 0.31 - relax);
-      // A truly persistent knot (e.g. five people converging on a narrow tea
-      // service aisle) gets a second, slower relaxation so the group cannot
-      // lock up indefinitely.  This is an escape hatch, not the normal spacing.
-      if (a.blocked > 3.0) a.sep = Math.max(0.18, a.sep - (a.blocked - 3.0) * 0.12);
+      // Keep the social distance intact; a blocked actor waits for a detour
+      // or for the other walker to clear.  Only a small, bounded relaxation is
+      // allowed in a true knot, never the old 0.15 m pass-through.
+      const relax = Math.max(0, a.blocked - 0.3) * 0.12;
+      a.sep = Math.max(MIN_SEP, BASE_SEP - relax);
       return;
     }
     a.blocked = 0;
-    if (a.sep < 0.31 && a._progressStall < 0.8) a.sep = Math.min(0.31, a.sep + 0.22 * dt);
+    if (a.sep < BASE_SEP) a.sep = Math.min(BASE_SEP, a.sep + 0.22 * dt);
     const fromPos = { x: a.pos.x, y: a.pos.y, z: a.pos.z };
     const newZ = floorZ(chosen.x);
     const toPos = { x: chosen.x, y: chosen.y, z: newZ };
     const yaw = yawForDelta(fromPos, toPos);
-    if (yaw != null) a.yaw = yaw;
+    if (yaw != null) {
+      a.yaw = yaw;
+      if (depthRenderer && depthRenderer.active && a._glYawPrefetch !== yaw) {
+        a._glYawPrefetch = yaw;
+        depthRenderer.prefetch([walkUrl(a.id, yaw)]);
+      }
+    }
     a.pos.x = chosen.x; a.pos.y = chosen.y; a.pos.z = newZ;
     a._moving = true;
     if (dist2(a.pos.x, a.pos.y, target.x, target.y) < 0.055) {
@@ -1282,6 +1396,7 @@
       }
       if (a.state === 'walking') tryMove(a, dt);
     }
+    processGroupMeetingQueue();
     renderAll();
   }
 
@@ -1420,6 +1535,7 @@
       a._standYaw = null;
       a._sitYaw = null;
       a._transYaw = null;
+      a._glYawPrefetch = null;
     }
     renderAll();
     if (state.cardOpen && state.type === 'team') {
@@ -1444,6 +1560,12 @@
         showHint('光线资源未能加载，请稍后再试', 3200);
         return;
       }
+    }
+    if (depthRenderer && depthRenderer.active) {
+      const urls = glUrlsForMode(key);
+      depthRenderer.setPinned(urls);
+      await depthRenderer.prepare(urls);
+      depthRenderer.clearFallback();
     }
     applyLightingMode(key);
     if (shouldLoad) {
@@ -1573,6 +1695,38 @@
         footstep(0.045, (a.pos.x - 7.0) / 6.0);
       }
     }
+  }
+
+  /* ------------------------------------------------------------ v4.4 depth compositor helpers */
+  function glUrlsForMode(modeKey) {
+    const urls = new Set();
+    const def = modeDef(modeKey);
+    for (const a of agents.values()) {
+      const yaw = a.yaw;
+      const w = spriteUrl(modeKey, 'walk', a.id, yaw);
+      const s = spriteUrl(modeKey, 'sit', a.id, yaw);
+      if (w) urls.add(w);
+      if (s) urls.add(s);
+      if (a.transition) {
+        const t = spriteUrl(modeKey, 'transition', a.id, a.yaw);
+        if (t) urls.add(t);
+      }
+    }
+    for (const d of doors.values()) {
+      const asset = V.assets.doors[d.id];
+      const src = (def && def.doors && def.doors[d.id]) || (asset && asset.src);
+      if (src) urls.add(src);
+    }
+    return Array.from(urls).filter(Boolean);
+  }
+
+  function glPrefetchSeat(a, seat) {
+    if (!depthRenderer || !depthRenderer.active || !seat) return;
+    depthRenderer.prefetch([
+      walkUrl(a.id, seat.yaw),
+      sitUrl(a.id, seat.yaw),
+      transUrl(a.id, seat.yaw),
+    ]);
   }
 
   function preloadAll() {
@@ -1733,7 +1887,7 @@
       <span class="card-kicker">TEAM · DIRECTOR</span>
       <h3 class="card-title">全员指挥</h3>
       <p class="card-hint">一次给五个人下同一个指令</p>
-      <p class="card-body">全员开会时会自动分配会议室剩余座位；已经入座的人会保持不动。光线为 Blender 离线渲染，可在下方切换时段。打开此卡片时办公室会暂时停留，发出指令后继续。</p>
+      <p class="card-body">全员开会时会自动分配会议室剩余座位；由里向外依次入座，先释放里侧，再安排近侧，避免同事之间互相穿过。已入座的人保持不动。光线为 Blender 离线渲染，可在下方切换时段。打开此卡片时办公室会暂时停留，发出指令后继续。</p>
       <div class="command-block">
         <span class="card-section-label">全员动作</span>
         <div class="command-actions">
@@ -2031,7 +2185,58 @@
     applyFocus(z.view, true);
   }
 
+  function cancelGroupMeetingQueue() {
+    if (!groupMeetingQueue) return;
+    const q = groupMeetingQueue;
+    // Agents waiting for a later seating phase have not been dispatched yet.
+    // Release their chair reservations so a direct command or a stop cannot
+    // leave the meeting half-reserved forever.
+    for (const phase of q.waitingPhases) {
+      for (const cmd of phase.commands || []) {
+        const a = agents.get(cmd.id);
+        if (a && a.state !== 'seated_meeting') a.reservedSeatUid = null;
+      }
+    }
+    groupMeetingQueue = null;
+  }
+
+  function dispatchGroupSeating(commands) {
+    for (const c of commands) {
+      requestCommand(c.id, c.action, { ...(c.options || {}), _fromGroup: true });
+    }
+  }
+
+  // The far-side chairs sit behind the near-side chairs.  A group "go to
+  // meeting" therefore sends the far row first and waits until those people are
+  // seated before releasing the near row.  Otherwise late arrivals would be
+  // blocked by colleagues already sitting at the front.  The queue advances in
+  // the running simulation and is cancelled by any direct user command.
+  function processGroupMeetingQueue() {
+    if (!groupMeetingQueue) return;
+    const activeSeated = groupMeetingQueue.activeIds.every((id) => {
+      const a = agents.get(id);
+      return a && a.state === 'seated_meeting';
+    });
+    if (!activeSeated) return;
+    const q = groupMeetingQueue;
+    if (!q.waitingPhases.length) {
+      groupMeetingQueue = null;
+      return;
+    }
+    const next = q.waitingPhases.shift();
+    q.activeIds = next.ids;
+    dispatchGroupSeating(next.commands);
+  }
+
   function runGroupCommand(action) {
+    if (action === 'meeting' && groupMeetingQueue) {
+      // The inner-row queue is already running; treat a second click as a
+      // no-op rather than dropping the waiting outer-row commands.
+      resetOverview(false);
+      showHint('正在按里侧优先入座，近侧随后 · 稍候', 2200);
+      return;
+    }
+    cancelGroupMeetingQueue();
     if (action === 'meeting') {
       const pending = [];
       for (const a of agents.values()) {
@@ -2047,13 +2252,42 @@
       if (!pending.length) {
         showHint('会议室已经没有空位了', 2600);
       }
+      const far = [];
+      const near = [];
       for (const [id, seat] of pending) {
-        requestCommand(id, 'meetingSeat', { seatUid: seat.uid });
+        const cmd = { id, action: 'meetingSeat', options: { seatUid: seat.uid } };
+        if (seat.side === 'near') near.push(cmd); else far.push(cmd);
+      }
+      // Inner-to-outer seating order avoids a later arrival having to squeeze
+      // past someone already seated at an inner chair.  The central far chair
+      // is released first, then the remaining far row, then the near row.
+      const phases = [];
+      const centralFar = far.filter((c) => {
+        const seat = meetingSeatByUid.get(c.options.seatUid);
+        return seat && seat.chair === 'chair4';
+      });
+      const outerFar = far.filter((c) => !centralFar.includes(c));
+      if (centralFar.length) phases.push({ commands: centralFar, ids: centralFar.map((c) => c.id) });
+      if (outerFar.length) phases.push({ commands: outerFar, ids: outerFar.map((c) => c.id) });
+      if (near.length) phases.push({ commands: near, ids: near.map((c) => c.id) });
+      if (phases.length) {
+        dispatchGroupSeating(phases[0].commands);
+        if (phases.length > 1) {
+          groupMeetingQueue = {
+            activeIds: phases[0].ids,
+            waitingPhases: phases.slice(1),
+          };
+        }
       }
     } else if (action === 'tea' || action === 'work' || action === 'stop' || action === 'stand') {
-      for (const a of agents.values()) requestCommand(a.id, action);
+      for (const a of agents.values()) {
+        requestCommand(a.id, action, { _fromGroup: true });
+      }
     }
     resetOverview(false);
+    if (action === 'meeting' && groupMeetingQueue) {
+      showHint('由里向外入座 · 近侧同事稍候起身', 4200);
+    }
   }
 
   function selectTeam() {
@@ -2344,6 +2578,46 @@
     });
   });
 
+  /* ------------------------------------------------------------ v4.4 depth compositor boot */
+  function initDepthRenderer() {
+    if (!V.depthCompositor || !window.CKOO.createActorDepthRenderer) return null;
+    let renderer = null;
+    try {
+      renderer = window.CKOO.createActorDepthRenderer();
+    } catch (err) {
+      console.warn('depth compositor unavailable', err);
+      return null;
+    }
+    if (!renderer) return null;
+    scene.appendChild(renderer.canvas);
+    renderer.setOnTextureReady(() => {
+      if (renderer.active) renderAll();
+    });
+    return renderer;
+  }
+
+  async function activateDepthRenderer() {
+    if (!depthRenderer) return false;
+    let ok = false;
+    try { ok = await depthRenderer.ready; } catch (err) { ok = false; }
+    if (!ok) return false;
+    try {
+      const urls = glUrlsForMode(lightingMode);
+      // Pin before uploading: the texture budget eviction runs while images
+      // arrive, and a half-loaded target set must not lose its own members.
+      depthRenderer.setPinned(urls);
+      await depthRenderer.prepare(urls);
+      depthRenderer.clearFallback();
+      depthRenderer.setActive(true);
+      body.classList.add('is-depth-active');
+      renderAll();
+      return true;
+    } catch (err) {
+      console.warn('depth compositor unavailable', err);
+      return false;
+    }
+  }
+
   /* ------------------------------------------------------------ boot */
   initAgents();
   buildSteamLayer();
@@ -2351,12 +2625,19 @@
   measure();
   applyOverview(false);
   renderAll();
+  depthRenderer = initDepthRenderer();
+  if (depthRenderer) depthActivation = activateDepthRenderer();
   window.__ckooV4 = {
     agents, doors, requestCommand,
     project, screenToFloor, findPath,
     look: (id) => agents.get(id),
     lighting: { get mode() { return lightingMode; }, set: setLightingMode, preload: preloadLightingMode },
     audio: { get enabled() { return audio.enabled; } },
+    redraw: renderAll,
+    depth: {
+      get active() { return !!(depthRenderer && depthRenderer.active); },
+      get debug() { return depthRenderer ? depthRenderer.debug : null; },
+    },
   };
   requestAnimationFrame(tick);
   const assetsReady = preloadAll();
@@ -2364,7 +2645,7 @@
   window.addEventListener('load', () => {
     const fonts = document.fonts && document.fonts.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve();
     Promise.race([
-      Promise.all([assetsReady, fonts]),
+      Promise.all([assetsReady, fonts, depthActivation || Promise.resolve(false)]),
       new Promise((resolve) => setTimeout(resolve, 9000))
     ]).then(() => {
       sim.ready = true;

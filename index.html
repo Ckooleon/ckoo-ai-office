@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#e5ad94">
-  <title>CKOO AI OFFICE · 可指挥的微缩办公室 v4.3</title>
-  <meta name="description" content="CKOO AI OFFICE v4.3：点击人物或名册即可指挥，五位成员会寻路避让、通过可开合玻璃门、在工位与任意会议椅坐下/起身、自由选座；支持全员调度、跟随镜头、路线预览、会议侧门与 Blender / Cycles 光影质感。">
+  <title>CKOO AI OFFICE · 可指挥的微缩办公室 v4.4</title>
+  <meta name="description" content="CKOO AI OFFICE v4.4：点击人物或名册即可指挥，五位成员会寻路避让、通过可开合玻璃门、在工位与任意会议椅坐下/起身、自由选座；角色与门通过离线 Cycles 深度图进行逐像素遮挡合成，支持全员调度、跟随镜头、路线预览、会议侧门与 Blender / Cycles 光影质感。">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" as="image" href="assets/v43/v43-base.webp" imagesrcset="assets/v43/v43-base-1600.webp 1600w, assets/v43/v43-base.webp 3200w" imagesizes="100vw" fetchpriority="high">
   <link rel="stylesheet" href="assets/fonts/fonts.css">
-  <link rel="stylesheet" href="styles.css?v=8">
+  <link rel="stylesheet" href="styles.css?v=10">
   <noscript><style>
     #loader { display: none; }
     .ui { display: none !important; }
@@ -60,7 +60,7 @@
           <p class="tagline">一间有光、有温度、会工作的办公室。</p>
         </div>
         <div class="meta">
-          <span class="meta-kicker">LIVING OFFICE · DIRECTABLE EDITION · v4.3<span id="lightModeLabel"></span></span>
+          <span class="meta-kicker">LIVING OFFICE · DIRECTABLE EDITION · v4.4<span id="lightModeLabel"></span></span>
           <span class="meta-facts">可指挥<i></i>自由选座<i></i>5 位成员<i></i>6 个功能区</span>
         </div>
       </header>
@@ -85,6 +85,8 @@
   <script src="data.js?v=4"></script>
   <script src="data-v4.js?v=4"></script>
   <script src="data-v43.js?v=4"></script>
-  <script src="app.js?v=8"></script>
+  <script src="data-v44.js?v=3"></script>
+  <script src="actor-depth.js?v=3"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
